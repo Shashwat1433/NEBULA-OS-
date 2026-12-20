@@ -141,12 +141,3 @@ Also exercised ad hoc on throw-away copies (not in the repo): the `mem_upper` fa
 * `pmm_init` expects the Multiboot structures to be readable at their physical addresses; it must run before paging is enabled (or with identity mapping).
 * `print()` in `kernel.c` was changed to wrap at column 80, scroll, and mirror to COM1; the original wrote past the screen buffer after 25 lines. Serial output waits are bounded so a machine without a UART does not hang.
 * `kernel_main` now takes `(uint32_t magic, const multiboot_info_t *)`.
-
-## Integrating paging (for Shashwat)
-* Call order must stay: `gdt_init` → `idt_init` → `pmm_init` → paging. **Never call `pmm_init` or `pmm_selftest` after enabling paging** (they read/write physical addresses directly).
-* Get page-directory / page-table frames from `pmm_alloc_page()`. The result is a *physical* address and the frame is **not zeroed** — clear it before use as a page table.
-* Identity-map at least the kernel image (`_kernel_start`..`_kernel_end`, which contains the PMM bitmaps and stack) and the VGA buffer before setting `CR0.PG`, because the PMM touches its bitmaps at their link addresses. If you later move the kernel to a higher half, `pmm.c` must translate `&maps` to a physical address in `pmm_init` (currently a plain cast).
-* Frames you must never recycle (e.g. an MMIO window you map) can be protected with `pmm_reserve_range(start, length)`.
-* Free a frame only after unmapping it everywhere; `pmm_free_page` reports double frees but cannot know about mappings.
-* The page-fault vector (14) currently goes to the generic handler in `kernel.c`, which prints and halts.
-* Keep paging code in separate files (e.g. `vmm.c`, `vmm.h`); `pmm.c` has no dependency on it.
