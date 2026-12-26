@@ -1,0 +1,5 @@
+*.o
+*.iso
+qemu.log
+build/
+iso/
