@@ -97,6 +97,7 @@ static void worker_a(void *argument)
     {
         mutex_lock(&test_mutex);
         shared_counter++;
+        scheduler_yield();
         terminal_writestring("Thread A counter: ");
         print_counter(shared_counter);
         terminal_writestring("\\n");
@@ -113,6 +114,7 @@ static void worker_b(void *argument)
     {
         mutex_lock(&test_mutex);
         shared_counter++;
+        scheduler_yield();
         terminal_writestring("Thread B counter: ");
         print_counter(shared_counter);
         terminal_writestring("\\n");
