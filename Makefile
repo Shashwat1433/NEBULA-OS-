@@ -63,15 +63,18 @@ panic.o: kernel/panic.c kernel/include/panic.h kernel/include/terminal.h
 mutex.o: kernel/mutex.c kernel/include/mutex.h kernel/include/scheduler.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
+process.o: kernel/process.c kernel/include/process.h kernel/include/scheduler.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
 scheduler.o: kernel/scheduler.c kernel/include/scheduler.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 context.o: kernel/context.s
 	$(AS) --32 $< -o $@
 
-iso/boot/kernel.elf: boot.o kernel.o pmm.o vmm.o heap.o keyboard.o timer.o shell.o terminal.o gdt.o gdt_asm.o idt.o isr.o isr_asm.o irq.o irq_asm.o panic.o scheduler.o mutex.o context.o linker.ld
+iso/boot/kernel.elf: boot.o kernel.o pmm.o vmm.o heap.o keyboard.o timer.o shell.o terminal.o gdt.o gdt_asm.o idt.o isr.o isr_asm.o irq.o irq_asm.o panic.o scheduler.o mutex.o process.o context.o linker.ld
 	mkdir -p iso/boot
-	$(CC) $(LDFLAGS) -o $@ boot.o kernel.o pmm.o vmm.o heap.o keyboard.o timer.o shell.o terminal.o gdt.o gdt_asm.o idt.o isr.o isr_asm.o irq.o irq_asm.o panic.o scheduler.o mutex.o context.o -lgcc
+	$(CC) $(LDFLAGS) -o $@ boot.o kernel.o pmm.o vmm.o heap.o keyboard.o timer.o shell.o terminal.o gdt.o gdt_asm.o idt.o isr.o isr_asm.o irq.o irq_asm.o panic.o scheduler.o mutex.o process.o context.o -lgcc
 
 iso: iso/boot/kernel.elf
 	grub-file --is-x86-multiboot iso/boot/kernel.elf
@@ -81,5 +84,5 @@ run: iso
 	qemu-system-i386 -accel tcg -cdrom nebula.iso
 
 clean:
-	rm -f boot.o kernel.o pmm.o vmm.o heap.o keyboard.o timer.o shell.o terminal.o gdt.o gdt_asm.o idt.o isr.o isr_asm.o irq.o irq_asm.o timer.o panic.o scheduler.o mutex.o context.o
+	rm -f boot.o kernel.o pmm.o vmm.o heap.o keyboard.o timer.o shell.o terminal.o gdt.o gdt_asm.o idt.o isr.o isr_asm.o irq.o irq_asm.o timer.o panic.o scheduler.o mutex.o process.o context.o
 	rm -f iso/boot/kernel.elf nebula.iso

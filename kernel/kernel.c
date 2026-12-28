@@ -11,6 +11,7 @@
 #include "include/terminal.h"
 #include "include/panic.h"
 #include "include/scheduler.h"
+#include "include/process.h"
 #include "include/mutex.h"
 #include "include/multiboot.h"
 #include "include/pmm.h"
@@ -254,11 +255,12 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
 
     mutex_initialize(&test_mutex);
     scheduler_initialize();
+    process_initialize();
 
-    if (scheduler_create_thread(worker_a, 0) < 0)
+    if (process_create("worker-A", worker_a, 0) < 0)
         kernel_panic("Thread A creation failed!");
 
-    if (scheduler_create_thread(worker_b, 0) < 0)
+    if (process_create("worker-B", worker_b, 0) < 0)
         kernel_panic("Thread B creation failed!");
 
 

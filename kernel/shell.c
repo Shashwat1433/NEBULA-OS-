@@ -5,6 +5,7 @@
 #include "include/terminal.h"
 #include "include/timer.h"
 #include "include/scheduler.h"
+#include "include/process.h"
 
 #define INPUT_SIZE 128
 #define HISTORY_SIZE 10
@@ -157,13 +158,18 @@ static void execute_command(char *command)
         terminal_writestring("whoami      - Current identity\n");
         terminal_writestring("permissions - Security status\n");
         terminal_writestring("history     - Show command history\n");
+        terminal_writestring("ps          - List processes\n");
     }
     else if (string_equal(command, "spawn"))
     {
-        if (scheduler_create_thread(runtime_worker, 0) < 0)
+        if (process_create("runtime-worker", runtime_worker, 0) < 0)
             terminal_writestring("Thread creation failed.\n");
         else
-            terminal_writestring("Runtime thread created.\n");
+            terminal_writestring("Runtime process created.\n");
+    }
+    else if (string_equal(command, "ps"))
+    {
+        process_list();
     }
     else if (string_equal(command, "clear"))
     {
