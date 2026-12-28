@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define MUTEX_MAX_WAITERS 16
+#define MUTEX_MAX_TRACKED 16
 
 typedef struct
 {
@@ -16,5 +17,6 @@ typedef struct
 void mutex_initialize(mutex_t *mutex);
 void mutex_lock(mutex_t *mutex);
 void mutex_unlock(mutex_t *mutex);
+int mutex_detect_deadlock(uint32_t thread_id);
 
 #endif
