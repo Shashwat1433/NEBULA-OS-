@@ -7,6 +7,8 @@ void scheduler_initialize(void);
 int scheduler_create_thread(void (*entry)(void *), void *argument);
 void scheduler_start(void);
 void scheduler_yield(void);
+void scheduler_block_current(void);
+void scheduler_unblock(uint32_t thread_id);
 void scheduler_exit(void);
 void scheduler_reap(void);
 uint32_t scheduler_get_current_id(void);

@@ -9,6 +9,7 @@
 typedef enum {
     THREAD_READY,
     THREAD_RUNNING,
+    THREAD_BLOCKED,
     THREAD_DEAD
 } thread_state_t;
 
@@ -184,6 +185,49 @@ void scheduler_yield(void)
 {
     if (scheduler_running)
         __asm__ volatile("sti; hlt" ::: "memory");
+}
+
+
+void scheduler_block_current(void)
+{
+    if (!scheduler_running || !current_thread ||
+        current_thread == &bootstrap_thread)
+        kernel_panic("Invalid thread block!");
+
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli"
+                     : "=r"(flags) :: "memory");
+
+    thread_t *blocked = current_thread;
+    blocked->state = THREAD_BLOCKED;
+
+    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+
+    while (blocked->state == THREAD_BLOCKED)
+        __asm__ volatile("sti; hlt" ::: "memory");
+}
+
+void scheduler_unblock(uint32_t thread_id)
+{
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli"
+                     : "=r"(flags) :: "memory");
+
+    thread_t *thread = bootstrap_thread.next;
+
+    while (thread != &bootstrap_thread)
+    {
+        if (thread->id == thread_id)
+        {
+            if (thread->state == THREAD_BLOCKED)
+                thread->state = THREAD_READY;
+            break;
+        }
+
+        thread = thread->next;
+    }
+
+    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
 }
 
 void scheduler_exit(void)
