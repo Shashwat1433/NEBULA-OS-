@@ -16,10 +16,7 @@
 #include "include/pmm.h"
 
 static mutex_t test_mutex;
-static mutex_t deadlock_mutex_a;
-static mutex_t deadlock_mutex_b;
 static volatile uint32_t shared_counter = 0;
-static volatile uint32_t deadlock_ready = 0;
 
 extern uint8_t __kernel_start;
 extern uint8_t __kernel_end;
@@ -124,32 +121,6 @@ static void worker_b(void *argument)
         mutex_unlock(&test_mutex);
         scheduler_yield();
     }
-}
-
-static void deadlock_worker_a(void *argument)
-{
-    (void)argument;
-    mutex_lock(&deadlock_mutex_a);
-    deadlock_ready++;
-
-    while (deadlock_ready < 2)
-        scheduler_yield();
-
-    terminal_writestring("Deadlock test: A waiting for B.\\n");
-    mutex_lock(&deadlock_mutex_b);
-}
-
-static void deadlock_worker_b(void *argument)
-{
-    (void)argument;
-    mutex_lock(&deadlock_mutex_b);
-    deadlock_ready++;
-
-    while (deadlock_ready < 2)
-        scheduler_yield();
-
-    terminal_writestring("Deadlock test: B waiting for A.\\n");
-    mutex_lock(&deadlock_mutex_a);
 }
 
 void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
@@ -282,8 +253,6 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
     terminal_writestring("\nInitializing scheduler...\n");
 
     mutex_initialize(&test_mutex);
-    mutex_initialize(&deadlock_mutex_a);
-    mutex_initialize(&deadlock_mutex_b);
     scheduler_initialize();
 
     if (scheduler_create_thread(worker_a, 0) < 0)
@@ -292,11 +261,6 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
     if (scheduler_create_thread(worker_b, 0) < 0)
         kernel_panic("Thread B creation failed!");
 
-    if (scheduler_create_thread(deadlock_worker_a, 0) < 0)
-        kernel_panic("Deadlock worker A creation failed!");
-
-    if (scheduler_create_thread(deadlock_worker_b, 0) < 0)
-        kernel_panic("Deadlock worker B creation failed!");
 
     terminal_writestring("Kernel threads created.\n");
     terminal_writestring("Initializing PIT timer...\\n");
