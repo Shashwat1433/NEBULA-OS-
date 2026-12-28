@@ -1,5 +1,6 @@
 #include "../include/idt.h"
 #include "../include/isr.h"
+#include "../include/irq.h"
 
 static struct idt_entry idt[IDT_ENTRIES];
 static struct idt_ptr idtr;
@@ -21,9 +22,7 @@ static void idt_set_gate(
 void idt_init(void)
 {
     for (int i = 0; i < IDT_ENTRIES; i++)
-    {
         idt_set_gate((uint8_t)i, 0, 0, 0);
-    }
 
     void (*isr_handlers[32])(void) = {
         isr0, isr1, isr2, isr3,
@@ -36,15 +35,18 @@ void idt_init(void)
         isr28, isr29, isr30, isr31
     };
 
+    void (*irq_handlers[16])(void) = {
+        irq0, irq1, irq2, irq3,
+        irq4, irq5, irq6, irq7,
+        irq8, irq9, irq10, irq11,
+        irq12, irq13, irq14, irq15
+    };
+
     for (int i = 0; i < 32; i++)
-    {
-        idt_set_gate(
-            (uint8_t)i,
-            (uint32_t)isr_handlers[i],
-            0x08,
-            0x8E
-        );
-    }
+        idt_set_gate(i, (uint32_t)isr_handlers[i], 0x08, 0x8E);
+
+    for (int i = 0; i < 16; i++)
+        idt_set_gate(32 + i, (uint32_t)irq_handlers[i], 0x08, 0x8E);
 
     idtr.limit = sizeof(idt) - 1;
     idtr.base = (uint32_t)idt;

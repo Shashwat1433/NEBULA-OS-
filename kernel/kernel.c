@@ -1,14 +1,21 @@
 #include <stdint.h>
+
 #include "include/vmm.h"
 #include "include/heap.h"
 #include "include/keyboard.h"
 #include "include/shell.h"
 #include "include/gdt.h"
 #include "include/idt.h"
+#include "include/irq.h"
+#include "include/timer.h"
 #include "include/terminal.h"
 #include "include/panic.h"
+#include "include/scheduler.h"
 #include "include/multiboot.h"
 #include "include/pmm.h"
+
+extern uint8_t __kernel_start;
+extern uint8_t __kernel_end;
 
 static void print_hex(uint32_t value)
 {
@@ -26,9 +33,9 @@ static void print_hex(uint32_t value)
     terminal_writestring(out);
 }
 
-static void read_memory_map(struct multiboot_info *info)
+static void read_memory_map(multiboot_info_t *info)
 {
-    if (!(info->flags & MULTIBOOT_INFO_MEMORY_MAP))
+    if (!(info->flags & MULTIBOOT_INFO_MEM_MAP))
         kernel_panic("No memory map!");
 
     terminal_writestring("\n--- MEMORY MAP ---\n");
@@ -37,8 +44,8 @@ static void read_memory_map(struct multiboot_info *info)
 
     while (offset < info->mmap_length)
     {
-        struct multiboot_mmap_entry *entry =
-            (struct multiboot_mmap_entry *)
+        multiboot_mmap_entry_t *entry =
+            (multiboot_mmap_entry_t *)
             (uintptr_t)(info->mmap_addr + offset);
 
         if (entry->size < 20 ||
@@ -56,6 +63,29 @@ static void read_memory_map(struct multiboot_info *info)
     }
 }
 
+
+static void worker_a(void *argument)
+{
+    (void)argument;
+
+    for (int i = 0; i < 3; i++)
+    {
+        terminal_writestring("Thread A running.\n");
+        scheduler_yield();
+    }
+}
+
+static void worker_b(void *argument)
+{
+    (void)argument;
+
+    for (int i = 0; i < 3; i++)
+    {
+        terminal_writestring("Thread B running.\n");
+        scheduler_yield();
+    }
+}
+
 void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
 {
     terminal_initialize();
@@ -69,19 +99,46 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
 
     gdt_initialize();
     idt_init();
+    irq_init();
+    terminal_writestring("IRQ system initialized.\n");
 
     terminal_writestring("GDT initialized.\n");
     terminal_writestring("IDT initialized.\n");
 
-    struct multiboot_info *info =
-        (struct multiboot_info *)(uintptr_t)multiboot_info_address;
+    multiboot_info_t *info =
+        (multiboot_info_t *)(uintptr_t)multiboot_info_address;
 
     read_memory_map(info);
 
-    pmm_init(multiboot_info_address);
-    terminal_writestring("PMM initialized.\n");
+    terminal_writestring("\nInitializing advanced PMM...\n");
+
+    pmm_status_t status = pmm_init(
+        magic,
+        info,
+        (phys_addr_t)(uintptr_t)&__kernel_start,
+        (phys_addr_t)(uintptr_t)&__kernel_end
+    );
+
+    if (status != PMM_OK)
+    {
+        terminal_writestring("PMM ERROR: ");
+        terminal_writestring(pmm_strerror(status));
+        terminal_writestring("\n");
+        kernel_panic("PMM initialization failed!");
+    }
+
+    terminal_writestring("PMM initialized successfully.\n");
+
+    terminal_writestring("Total pages: ");
+    print_hex(pmm_get_total_pages());
+    terminal_writestring("\nFree pages: ");
+    print_hex(pmm_get_free_pages());
+    terminal_writestring("\nReserved pages: ");
+    print_hex(pmm_get_reserved_pages());
+    terminal_writestring("\n");
 
     uint32_t page = pmm_alloc_page();
+
     if (page == 0)
         kernel_panic("PMM allocation failed!");
 
@@ -89,7 +146,9 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
     print_hex(page);
     terminal_writestring("\n");
 
-    pmm_free_page(page);
+    if (pmm_free_page(page) != PMM_OK)
+        kernel_panic("PMM free test failed!");
+
     terminal_writestring("PMM test passed.\n");
 
     terminal_writestring("Initializing paging...\n");
@@ -100,6 +159,7 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
     terminal_writestring("Paging enabled.\n");
 
     uint32_t mapping_page = pmm_alloc_page();
+
     if (mapping_page == 0)
         kernel_panic("Mapping allocation failed!");
 
@@ -121,7 +181,9 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
     terminal_writestring("VMM test passed.\n");
 
     vmm_unmap_page(0x00400000);
-    pmm_free_page(mapping_page);
+
+    if (pmm_free_page(mapping_page) != PMM_OK)
+        kernel_panic("Mapping page free failed!");
 
     terminal_writestring("Initializing heap...\n");
 
@@ -149,6 +211,25 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
 
     terminal_writestring("Heap memory freed.\n");
     terminal_writestring("NEBULA OS: HEAP TEST PASSED!\n");
+
+
+    terminal_writestring("\nInitializing scheduler...\n");
+
+    scheduler_initialize();
+
+    if (scheduler_create_thread(worker_a, 0) < 0)
+        kernel_panic("Thread A creation failed!");
+
+    if (scheduler_create_thread(worker_b, 0) < 0)
+        kernel_panic("Thread B creation failed!");
+
+    terminal_writestring("Kernel threads created.\n");
+    terminal_writestring("Initializing PIT timer...\\n");
+    timer_initialize(100);
+    terminal_writestring("PIT timer initialized at 100 Hz.\\n");
+
+    scheduler_start();
+    terminal_writestring("Preemptive scheduler started.\\n");
 
     keyboard_initialize();
     shell_run();
