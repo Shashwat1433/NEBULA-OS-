@@ -11,8 +11,12 @@
 #include "include/terminal.h"
 #include "include/panic.h"
 #include "include/scheduler.h"
+#include "include/mutex.h"
 #include "include/multiboot.h"
 #include "include/pmm.h"
+
+static mutex_t test_mutex;
+static volatile uint32_t shared_counter = 0;
 
 extern uint8_t __kernel_start;
 extern uint8_t __kernel_end;
@@ -31,6 +35,27 @@ static void print_hex(uint32_t value)
     out[8] = '\0';
     terminal_writestring("0x");
     terminal_writestring(out);
+}
+
+static void print_counter(uint32_t value)
+{
+    char buffer[11];
+    int i = 0;
+
+    if (value == 0)
+    {
+        terminal_writestring("0");
+        return;
+    }
+
+    while (value > 0)
+    {
+        buffer[i++] = '0' + (value % 10);
+        value /= 10;
+    }
+
+    while (i > 0)
+        terminal_putchar(buffer[--i]);
 }
 
 static void read_memory_map(multiboot_info_t *info)
@@ -70,7 +95,12 @@ static void worker_a(void *argument)
 
     for (int i = 0; i < 3; i++)
     {
-        terminal_writestring("Thread A running.\n");
+        mutex_lock(&test_mutex);
+        shared_counter++;
+        terminal_writestring("Thread A counter: ");
+        print_counter(shared_counter);
+        terminal_writestring("\\n");
+        mutex_unlock(&test_mutex);
         scheduler_yield();
     }
 }
@@ -81,7 +111,12 @@ static void worker_b(void *argument)
 
     for (int i = 0; i < 3; i++)
     {
-        terminal_writestring("Thread B running.\n");
+        mutex_lock(&test_mutex);
+        shared_counter++;
+        terminal_writestring("Thread B counter: ");
+        print_counter(shared_counter);
+        terminal_writestring("\\n");
+        mutex_unlock(&test_mutex);
         scheduler_yield();
     }
 }
@@ -215,6 +250,7 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
 
     terminal_writestring("\nInitializing scheduler...\n");
 
+    mutex_initialize(&test_mutex);
     scheduler_initialize();
 
     if (scheduler_create_thread(worker_a, 0) < 0)
