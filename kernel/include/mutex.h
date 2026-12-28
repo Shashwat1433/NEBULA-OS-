@@ -6,6 +6,7 @@
 typedef struct
 {
     volatile uint32_t locked;
+    volatile uint32_t owner;
 } mutex_t;
 
 void mutex_initialize(mutex_t *mutex);
