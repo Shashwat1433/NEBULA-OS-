@@ -67,16 +67,28 @@ void scheduler_initialize(void)
 
 int scheduler_create_thread(void (*entry)(void *), void *argument)
 {
-    if (!scheduler_ready || scheduler_running || !entry)
+    if (!scheduler_ready || !entry)
         return -1;
 
-    thread_t *thread = (thread_t *)kmalloc(sizeof(thread_t));
-    if (!thread)
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli"
+                     : "=r"(flags) :: "memory");
+
+    if (scheduler_running && current_thread != &bootstrap_thread) {
+        __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
         return -1;
+    }
+
+    thread_t *thread = (thread_t *)kmalloc(sizeof(thread_t));
+    if (!thread) {
+        __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+        return -1;
+    }
 
     void *stack = kmalloc(THREAD_STACK_SIZE);
     if (!stack) {
         kfree(thread);
+        __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
         return -1;
     }
 
@@ -112,7 +124,11 @@ int scheduler_create_thread(void (*entry)(void *), void *argument)
     thread_tail->next = thread;
     thread_tail = thread;
 
-    return (int)thread->id;
+    int id = (int)thread->id;
+
+    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+
+    return id;
 }
 
 static thread_t *find_next_thread(void)

@@ -117,6 +117,17 @@ static void show_history(void)
     }
 }
 
+static void runtime_worker(void *argument)
+{
+    (void)argument;
+
+    for (int i = 0; i < 5; i++)
+    {
+        terminal_writestring("Runtime thread is running.\\n");
+        scheduler_yield();
+    }
+}
+
 static void execute_command(char *command)
 {
     char *args = command;
@@ -146,6 +157,13 @@ static void execute_command(char *command)
         terminal_writestring("whoami      - Current identity\n");
         terminal_writestring("permissions - Security status\n");
         terminal_writestring("history     - Show command history\n");
+    }
+    else if (string_equal(command, "spawn"))
+    {
+        if (scheduler_create_thread(runtime_worker, 0) < 0)
+            terminal_writestring("Thread creation failed.\n");
+        else
+            terminal_writestring("Runtime thread created.\n");
     }
     else if (string_equal(command, "clear"))
     {
