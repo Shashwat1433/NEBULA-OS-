@@ -162,7 +162,8 @@ uint32_t *scheduler_irq_tick(uint32_t *saved_stack)
     thread_t *next = find_next_thread();
 
     if (!next) {
-        current_thread->state = THREAD_RUNNING;
+        if (current_thread->state != THREAD_BLOCKED)
+            current_thread->state = THREAD_RUNNING;
         return saved_stack;
     }
 
@@ -201,10 +202,10 @@ void scheduler_block_current(void)
     thread_t *blocked = current_thread;
     blocked->state = THREAD_BLOCKED;
 
-    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
-
     while (blocked->state == THREAD_BLOCKED)
-        __asm__ volatile("sti; hlt" ::: "memory");
+        __asm__ volatile("sti; hlt; cli" ::: "memory");
+
+    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
 }
 
 void scheduler_unblock(uint32_t thread_id)
