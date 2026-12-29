@@ -7,6 +7,7 @@ LDFLAGS = -T linker.ld -ffreestanding -fno-pie -nostdlib
 USER_CFLAGS = -m32 -std=gnu99 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -O2 -Wall -Wextra
 
 HEADERS = $(wildcard include/*.h)
+GRUB_CFG = grub/grub.cfg
 
 KERNEL_OBJECTS = boot.o kernel.o pmm.o vmm.o heap.o keyboard.o timer.o shell.o terminal.o gdt.o gdt_asm.o idt.o isr.o isr_asm.o irq.o irq_asm.o panic.o scheduler.o process.o context.o syscall.o syscall_asm.o elf_loader.o mutex.o
 
@@ -105,13 +106,17 @@ iso/boot/init.elf: user_init.o 09_User_Mode_ELF/linker.ld
 	mkdir -p iso/boot
 	$(CC) -m32 -nostdlib -no-pie -Wl,-T,09_User_Mode_ELF/linker.ld -Wl,--build-id=none -o $@ user_init.o
 
-iso: iso/boot/kernel.elf iso/boot/init.elf
+iso/boot/grub/grub.cfg: $(GRUB_CFG)
+	mkdir -p iso/boot/grub
+	cp $(GRUB_CFG) $@
+
+iso: iso/boot/kernel.elf iso/boot/init.elf iso/boot/grub/grub.cfg
 	grub-file --is-x86-multiboot iso/boot/kernel.elf
 	grub-mkrescue -o nebula.iso iso
 
 run: iso
-	qemu-system-i386 -accel tcg -cdrom nebula.iso
+	qemu-system-i386 -accel tcg -m 128M -cdrom nebula.iso
 
 clean:
 	rm -f $(KERNEL_OBJECTS) pmm_test.o user_init.o usermode.o user_program.o
-	rm -f iso/boot/kernel.elf iso/boot/init.elf nebula.iso
+	rm -f iso/boot/kernel.elf iso/boot/init.elf iso/boot/grub/grub.cfg nebula.iso
