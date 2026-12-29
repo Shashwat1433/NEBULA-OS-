@@ -15,6 +15,7 @@
 #include "include/mutex.h"
 #include "include/multiboot.h"
 #include "include/pmm.h"
+#include "include/syscall.h"
 
 static mutex_t test_mutex;
 static volatile uint32_t shared_counter = 0;
@@ -222,6 +223,92 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
 
     if (pmm_free_page(mapping_page) != PMM_OK)
         kernel_panic("Mapping page free failed!");
+
+    vmm_address_space_t *kernel_space = vmm_address_space_current();
+    vmm_address_space_t test_space = {0, 0};
+
+    if (!kernel_space)
+        kernel_panic("Kernel address space missing!");
+
+    if (vmm_address_space_create(&test_space) != 0)
+        kernel_panic("Address-space creation failed!");
+
+    if (vmm_address_space_switch(&test_space) != 0)
+        kernel_panic("Address-space switch failed!");
+
+    uint32_t user_page = pmm_alloc_page();
+    if (!user_page)
+        kernel_panic("User page allocation failed!");
+
+    if (vmm_map_page(0x40000000, user_page,
+                     VMM_PAGE_WRITABLE | VMM_PAGE_USER) != 0)
+        kernel_panic("User page mapping failed!");
+
+    uint32_t *user_test = (uint32_t *)0x40000000;
+    *user_test = 0xB16B00B5;
+
+    if (*user_test != 0xB16B00B5)
+        kernel_panic("User mapping read/write failed!");
+
+    uint32_t *user_table =
+        (uint32_t *)(uintptr_t)(test_space.directory[256] & 0xFFFFF000);
+
+    if (!(test_space.directory[256] & 0x004) ||
+        !(user_table[0] & 0x004))
+        kernel_panic("User permission flags missing!");
+
+    if (!vmm_user_range_valid(0x40000000, 4))
+        kernel_panic("Valid user range rejected!");
+
+    if (!vmm_user_range_valid(0x40000000, PAGE_SIZE))
+        kernel_panic("Valid user page rejected!");
+
+    if (vmm_user_range_valid(0x00100000, 4))
+        kernel_panic("Kernel memory accepted as user memory!");
+
+    if (vmm_user_range_valid(0x40001000, 4))
+        kernel_panic("Unmapped memory accepted as user memory!");
+
+    if (vmm_user_range_valid(0x40000000, PAGE_SIZE + 1))
+        kernel_panic("Cross-page invalid range accepted!");
+
+    terminal_writestring("User memory validation test passed.\\n");
+
+    const char syscall_message[] = "SYS_WRITE dispatch test passed.\\n";
+    char *user_buffer = (char *)0x40000000;
+
+    for (uint32_t i = 0; i < sizeof(syscall_message); i++)
+        user_buffer[i] = syscall_message[i];
+
+    uint32_t syscall_result;
+
+    __asm__ volatile (
+        "int $0x80"
+        : "=a"(syscall_result)
+        : "0"(SYS_WRITE),
+          "b"(0x40000000U),
+          "c"((uint32_t)(sizeof(syscall_message) - 1))
+        : "memory", "cc"
+    );
+
+    if (syscall_result != sizeof(syscall_message) - 1)
+        kernel_panic("SYS_WRITE int 0x80 failed!");
+
+    terminal_writestring("INT 0x80 syscall test passed.\\n");
+
+
+    vmm_unmap_page(0x40000000);
+
+    if (vmm_address_space_switch(kernel_space) != 0)
+        kernel_panic("Kernel address-space restore failed!");
+
+    if (pmm_free_page(user_page) != PMM_OK)
+        kernel_panic("User page free failed!");
+
+    vmm_address_space_destroy(&test_space);
+    terminal_writestring("User mapping test passed.\\n");
+
+    terminal_writestring("Address-space test passed.\\n");
 
     terminal_writestring("Initializing heap...\n");
 

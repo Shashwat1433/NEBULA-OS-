@@ -3,8 +3,11 @@
 #include "include/scheduler.h"
 #include "include/heap.h"
 #include "include/panic.h"
+#include "include/gdt.h"
 
 #define THREAD_STACK_SIZE 4096U
+
+extern uint8_t stack_top;
 
 typedef enum {
     THREAD_READY,
@@ -60,6 +63,7 @@ void scheduler_initialize(void)
 
     current_thread = &bootstrap_thread;
     thread_tail = &bootstrap_thread;
+    gdt_set_kernel_stack((uint32_t)(uintptr_t)&stack_top);
 
     next_thread_id = 1;
     scheduler_running = 0;
@@ -169,6 +173,7 @@ uint32_t *scheduler_irq_tick(uint32_t *saved_stack)
 
     next->state = THREAD_RUNNING;
     current_thread = next;
+    gdt_set_kernel_stack(scheduler_get_kernel_stack_top());
 
     return next->stack_pointer;
 }
@@ -293,4 +298,13 @@ void scheduler_reap(void)
 uint32_t scheduler_get_current_id(void)
 {
     return current_thread ? current_thread->id : 0;
+}
+
+uint32_t scheduler_get_kernel_stack_top(void)
+{
+    if (!current_thread || current_thread == &bootstrap_thread)
+        return (uint32_t)(uintptr_t)&stack_top;
+
+    uintptr_t top = (uintptr_t)current_thread->stack + THREAD_STACK_SIZE;
+    return (uint32_t)(top & ~(uintptr_t)0xF);
 }

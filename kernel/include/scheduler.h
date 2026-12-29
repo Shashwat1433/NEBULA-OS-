@@ -13,5 +13,6 @@ void scheduler_exit(void);
 void scheduler_reap(void);
 uint32_t scheduler_get_current_id(void);
 uint32_t *scheduler_irq_tick(uint32_t *saved_stack);
+uint32_t scheduler_get_kernel_stack_top(void);
 
 #endif

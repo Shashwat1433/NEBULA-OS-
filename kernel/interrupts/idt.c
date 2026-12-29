@@ -5,6 +5,8 @@
 static struct idt_entry idt[IDT_ENTRIES];
 static struct idt_ptr idtr;
 
+extern void syscall_entry(void);
+
 static void idt_set_gate(
     uint8_t vector,
     uint32_t handler,
@@ -47,6 +49,8 @@ void idt_init(void)
 
     for (int i = 0; i < 16; i++)
         idt_set_gate(32 + i, (uint32_t)irq_handlers[i], 0x08, 0x8E);
+
+    idt_set_gate(0x80, (uint32_t)syscall_entry, 0x08, 0xEE);
 
     idtr.limit = sizeof(idt) - 1;
     idtr.base = (uint32_t)idt;

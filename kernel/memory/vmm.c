@@ -21,6 +21,11 @@
 static uint32_t *page_directory = 0;
 static uint32_t page_directory_physical = 0;
 
+static uint32_t *kernel_page_directory = 0;
+static uint32_t kernel_page_directory_physical = 0;
+static vmm_address_space_t kernel_address_space = {0, 0};
+static vmm_address_space_t *active_address_space = 0;
+
 
 /* Clear all 1024 entries of a page. */
 static void clear_page(uint32_t *page)
@@ -144,6 +149,12 @@ int vmm_initialize(void)
     page_directory = directory;
     page_directory_physical = directory_address;
 
+    kernel_page_directory = directory;
+    kernel_page_directory_physical = directory_address;
+    kernel_address_space.directory = directory;
+    kernel_address_space.physical_directory = directory_address;
+    active_address_space = &kernel_address_space;
+
     /* Load Page Directory physical address into CR3. */
     __asm__ volatile (
         "mov %0, %%cr3"
@@ -197,6 +208,13 @@ int vmm_map_page(
     /* Both addresses must be 4 KB aligned. */
     if ((virtual_address % PAGE_SIZE) != 0 ||
         (physical_address % PAGE_SIZE) != 0)
+    {
+        return -1;
+    }
+
+    if ((flags & PAGE_USER) &&
+        (virtual_address < IDENTITY_LIMIT ||
+         virtual_address >= 0xC0000000U))
     {
         return -1;
     }
@@ -303,3 +321,121 @@ void vmm_unmap_page(uint32_t virtual_address)
     invalidate_page(virtual_address);
 }
 
+
+
+/* Validate that an entire memory range belongs to user-accessible pages. */
+int vmm_user_range_valid(uint32_t address, uint32_t length)
+{
+    if (length == 0)
+        return 1;
+
+    if (address < IDENTITY_LIMIT ||
+        address >= 0xC0000000U ||
+        length - 1 > 0xFFFFFFFFU - address)
+        return 0;
+
+    uint32_t end = address + length - 1;
+
+    if (end >= 0xC0000000U || !page_directory)
+        return 0;
+
+    uint32_t current = address & PAGE_MASK;
+
+    for (;;)
+    {
+        uint32_t directory_index = current >> 22;
+        uint32_t table_index = (current >> 12) & 0x3FF;
+
+        uint32_t pde = page_directory[directory_index];
+
+        if (!(pde & PAGE_PRESENT) || !(pde & PAGE_USER))
+            return 0;
+
+        uint32_t *table =
+            (uint32_t *)(uintptr_t)(pde & PAGE_MASK);
+
+        uint32_t pte = table[table_index];
+
+        if (!(pte & PAGE_PRESENT) || !(pte & PAGE_USER))
+            return 0;
+
+        if (current == (end & PAGE_MASK))
+            break;
+
+        current += PAGE_SIZE;
+    }
+
+    return 1;
+}
+
+/* Address-space management. */
+int vmm_address_space_create(vmm_address_space_t *space)
+{
+    if (!space || !kernel_page_directory)
+        return -1;
+
+    uint32_t physical = allocate_low_page();
+    if (!physical)
+        return -1;
+
+    uint32_t *directory = (uint32_t *)(uintptr_t)physical;
+    clear_page(directory);
+
+    /* Keep kernel identity mapping and kernel virtual mappings shared. */
+    directory[0] = kernel_page_directory[0];
+
+    for (uint32_t i = 768; i < PAGE_ENTRIES; i++)
+        directory[i] = kernel_page_directory[i];
+
+    space->directory = directory;
+    space->physical_directory = physical;
+
+    return 0;
+}
+
+void vmm_address_space_destroy(vmm_address_space_t *space)
+{
+    if (!space || !space->directory ||
+        space == &kernel_address_space ||
+        space == active_address_space)
+        return;
+
+    /* Free only user-space page tables, not mapped physical data. */
+    for (uint32_t i = 1; i < 768; i++)
+    {
+        uint32_t entry = space->directory[i];
+
+        if (entry & PAGE_PRESENT)
+            pmm_free_page(entry & PAGE_MASK);
+    }
+
+    pmm_free_page(space->physical_directory);
+
+    space->directory = 0;
+    space->physical_directory = 0;
+}
+
+int vmm_address_space_switch(vmm_address_space_t *space)
+{
+    if (!space || !space->directory ||
+        !space->physical_directory)
+        return -1;
+
+    page_directory = space->directory;
+    page_directory_physical = space->physical_directory;
+    active_address_space = space;
+
+    __asm__ volatile (
+        "mov %0, %%cr3"
+        :
+        : "r"(page_directory_physical)
+        : "memory"
+    );
+
+    return 0;
+}
+
+vmm_address_space_t *vmm_address_space_current(void)
+{
+    return active_address_space;
+}

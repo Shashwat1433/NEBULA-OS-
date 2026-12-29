@@ -1,4 +1,6 @@
 .section .text
+.code32
+
 .global gdt_flush
 .type gdt_flush, @function
 
@@ -16,4 +18,12 @@ gdt_flush:
     ljmp $0x08, $1f
 
 1:
+    ret
+
+.global tss_flush
+.type tss_flush, @function
+
+tss_flush:
+    movw $0x28, %ax
+    ltr %ax
     ret
