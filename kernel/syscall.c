@@ -32,7 +32,7 @@ uint32_t syscall_dispatch(struct syscall_registers *registers)
         }
 
         case SYS_EXIT:
-            return (uint32_t)-1;
+            return 0x45584954U;
 
         default:
             return (uint32_t)-1;

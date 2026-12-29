@@ -17,6 +17,11 @@
 #include "include/pmm.h"
 #include "include/syscall.h"
 
+extern void enter_user_mode(uint32_t entry, uint32_t user_stack);
+extern uint8_t user_program_start[];
+extern uint8_t user_program_end[];
+extern uint8_t stack_top;
+
 static mutex_t test_mutex;
 static volatile uint32_t shared_counter = 0;
 
@@ -335,7 +340,84 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
     kfree(b);
 
     terminal_writestring("Heap memory freed.\n");
+
     terminal_writestring("NEBULA OS: HEAP TEST PASSED!\n");
+
+    terminal_writestring("\nStarting Ring 3 test...\n");
+
+    vmm_address_space_t ring3_space = {0, 0};
+
+    if (vmm_address_space_create(&ring3_space) != 0)
+        kernel_panic("Ring 3 address space creation failed!");
+
+    if (vmm_address_space_switch(&ring3_space) != 0)
+        kernel_panic("Ring 3 address space switch failed!");
+
+    uint32_t ring3_code_page = pmm_alloc_page();
+    uint32_t ring3_stack_page = pmm_alloc_page();
+    uint32_t ring3_data_page = pmm_alloc_page();
+    void *ring3_kernel_stack = kmalloc(4096);
+
+    if (!ring3_code_page || !ring3_stack_page ||
+        !ring3_data_page || !ring3_kernel_stack)
+        kernel_panic("Ring 3 memory allocation failed!");
+
+    if (vmm_map_page(0x40000000, ring3_code_page,
+                     VMM_PAGE_USER | VMM_PAGE_WRITABLE) != 0)
+        kernel_panic("Ring 3 code mapping failed!");
+
+    if (vmm_map_page(0x40001000, ring3_stack_page,
+                     VMM_PAGE_USER | VMM_PAGE_WRITABLE) != 0)
+        kernel_panic("Ring 3 stack mapping failed!");
+
+    if (vmm_map_page(0x40002000, ring3_data_page,
+                     VMM_PAGE_USER | VMM_PAGE_WRITABLE) != 0)
+        kernel_panic("Ring 3 data mapping failed!");
+
+    uint32_t code_size =
+        (uint32_t)(user_program_end - user_program_start);
+
+    if (code_size == 0 || code_size > PAGE_SIZE)
+        kernel_panic("Invalid Ring 3 program size!");
+
+    uint8_t *ring3_code = (uint8_t *)0x40000000;
+    for (uint32_t i = 0; i < code_size; i++)
+        ring3_code[i] = user_program_start[i];
+
+    const char ring3_message[] = "Ring 3 SYS_WRITE passed!\n";
+    char *ring3_data = (char *)0x40002000;
+
+    for (uint32_t i = 0; i < sizeof(ring3_message) - 1; i++)
+        ring3_data[i] = ring3_message[i];
+
+    gdt_set_kernel_stack(
+        (uint32_t)(uintptr_t)ring3_kernel_stack + 4096U
+    );
+
+    enter_user_mode(0x40000000, 0x40002000);
+
+    gdt_set_kernel_stack((uint32_t)(uintptr_t)&stack_top);
+
+    terminal_writestring("Ring 3 execution and SYS_EXIT passed.\n");
+
+    vmm_unmap_page(0x40000000);
+    vmm_unmap_page(0x40001000);
+    vmm_unmap_page(0x40002000);
+
+    if (vmm_address_space_switch(vmm_address_space_current()) != 0)
+        kernel_panic("Ring 3 address space restore failed!");
+
+    if (vmm_address_space_switch(kernel_space) != 0)
+        kernel_panic("Kernel address space restore failed!");
+
+    if (pmm_free_page(ring3_code_page) != PMM_OK ||
+        pmm_free_page(ring3_stack_page) != PMM_OK ||
+        pmm_free_page(ring3_data_page) != PMM_OK)
+        kernel_panic("Ring 3 page cleanup failed!");
+
+    kfree(ring3_kernel_stack);
+    vmm_address_space_destroy(&ring3_space);
+
 
 
     terminal_writestring("\nInitializing scheduler...\n");
