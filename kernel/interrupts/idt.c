@@ -50,6 +50,9 @@ void idt_init(void)
     for (int i = 0; i < 16; i++)
         idt_set_gate(32 + i, (uint32_t)irq_handlers[i], 0x08, 0x8E);
 
+    for (int i = 48; i < IDT_ENTRIES; i++)
+        idt_set_gate((uint8_t)i, (uint32_t)isr255, 0x08, 0x8E);
+
     idt_set_gate(0x80, (uint32_t)syscall_entry, 0x08, 0xEE);
 
     idtr.limit = sizeof(idt) - 1;

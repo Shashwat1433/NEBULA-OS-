@@ -2,6 +2,7 @@
 #include "include/syscall.h"
 #include "include/vmm.h"
 #include "include/terminal.h"
+#include "include/process.h"
 
 #define SYSCALL_MAX_WRITE 4096U
 
@@ -10,10 +11,8 @@ uint32_t syscall_dispatch(struct syscall_registers *registers)
     if (!registers)
         return (uint32_t)-1;
 
-    switch (registers->eax)
-    {
-        case SYS_WRITE:
-        {
+    switch (registers->eax) {
+        case SYS_WRITE: {
             uint32_t address = registers->ebx;
             uint32_t length = registers->ecx;
 
@@ -32,7 +31,11 @@ uint32_t syscall_dispatch(struct syscall_registers *registers)
         }
 
         case SYS_EXIT:
-            return 0x45584954U;
+            if (process_get_current_pid() == 0)
+                return (uint32_t)-1;
+
+            process_exit_current((int)registers->ebx);
+            return (uint32_t)-1;
 
         default:
             return (uint32_t)-1;

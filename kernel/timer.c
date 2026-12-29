@@ -24,6 +24,11 @@ void timer_initialize(uint32_t frequency)
 
     uint32_t divisor = PIT_BASE_FREQUENCY / frequency;
 
+    if (divisor < 1)
+        divisor = 1;
+    if (divisor > 65535)
+        divisor = 65535;
+
     irq_install_handler(0, timer_irq_handler);
 
     outb(PIT_COMMAND, 0x36);

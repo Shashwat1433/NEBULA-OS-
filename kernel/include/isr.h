@@ -54,6 +54,7 @@ void isr28(void);
 void isr29(void);
 void isr30(void);
 void isr31(void);
+void isr255(void);
 
 void exception_handler(struct interrupt_frame *frame);
 

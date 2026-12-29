@@ -139,8 +139,6 @@ void keyboard_initialize(void)
 
     irq_install_handler(1, keyboard_irq_handler);
     irq_enable(1);
-
-    __asm__ volatile ("sti");
 }
 
 int keyboard_getkey(void)

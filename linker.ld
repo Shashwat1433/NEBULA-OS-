@@ -13,15 +13,17 @@ SECTIONS
 
     . = ALIGN(4096);
 
+    __text_start = .;
     .text :
     {
-        *(.text)
+        *(.text*)
     }
 
     .rodata :
     {
-        *(.rodata)
+        *(.rodata*)
     }
+    __text_end = .;
 
     .data :
     {

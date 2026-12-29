@@ -1,4 +1,3 @@
-
 .section .text
 .code32
 
@@ -40,7 +39,7 @@ ISR_ERR   17
 ISR_NOERR 18
 ISR_NOERR 19
 ISR_NOERR 20
-ISR_NOERR 21
+ISR_ERR   21
 ISR_NOERR 22
 ISR_NOERR 23
 ISR_NOERR 24
@@ -48,9 +47,10 @@ ISR_NOERR 25
 ISR_NOERR 26
 ISR_NOERR 27
 ISR_NOERR 28
-ISR_NOERR 29
-ISR_NOERR 30
+ISR_ERR   29
+ISR_ERR   30
 ISR_NOERR 31
+ISR_NOERR 255
 
 isr_common:
     pusha
@@ -61,4 +61,3 @@ isr_common:
     popa
     addl $8, %esp
     iret
-

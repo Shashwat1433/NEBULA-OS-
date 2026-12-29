@@ -2,12 +2,13 @@
 #include "../include/heap.h"
 #include "../include/pmm.h"
 #include "../include/vmm.h"
+#include "../include/mutex.h"
 
 #define HEAP_START 0xD0000000U
 #define HEAP_PAGES 16U
 #define HEAP_SIZE (HEAP_PAGES * PAGE_SIZE)
 
-typedef struct heap_block
+typedef struct __attribute__((aligned(8))) heap_block
 {
     uint32_t size;
     uint32_t free;
@@ -17,6 +18,7 @@ typedef struct heap_block
 static heap_block_t *first_block = 0;
 static uint32_t physical_pages[HEAP_PAGES];
 static int heap_ready = 0;
+static mutex_t heap_mutex;
 
 static uint32_t align8(uint32_t size)
 {
@@ -55,6 +57,7 @@ int heap_initialize(void)
     first_block->free = 1;
     first_block->next = 0;
 
+    mutex_initialize(&heap_mutex);
     heap_ready = 1;
     return 0;
 
@@ -75,6 +78,7 @@ void *kmalloc(uint32_t size)
         return 0;
 
     size = align8(size);
+    mutex_lock(&heap_mutex);
 
     heap_block_t *block = first_block;
 
@@ -82,7 +86,7 @@ void *kmalloc(uint32_t size)
     {
         if (block->free && block->size >= size)
         {
-            if (block->size >= size + sizeof(heap_block_t) + 8U)
+            if (block->size - size >= sizeof(heap_block_t) + 8U)
             {
                 heap_block_t *new_block =
                     (heap_block_t *)((uintptr_t)(block + 1) + size);
@@ -97,12 +101,16 @@ void *kmalloc(uint32_t size)
             }
 
             block->free = 0;
-            return (void *)(block + 1);
+            void *result = (void *)(block + 1);
+
+            mutex_unlock(&heap_mutex);
+            return result;
         }
 
         block = block->next;
     }
 
+    mutex_unlock(&heap_mutex);
     return 0;
 }
 
@@ -111,6 +119,8 @@ void kfree(void *pointer)
     if (!heap_ready || pointer == 0)
         return;
 
+    mutex_lock(&heap_mutex);
+
     heap_block_t *block = first_block;
 
     while (block)
@@ -118,7 +128,10 @@ void kfree(void *pointer)
         if ((void *)(block + 1) == pointer)
         {
             if (block->free)
+            {
+                mutex_unlock(&heap_mutex);
                 return;
+            }
 
             block->free = 1;
 
@@ -138,9 +151,12 @@ void kfree(void *pointer)
                 }
             }
 
+            mutex_unlock(&heap_mutex);
             return;
         }
 
         block = block->next;
     }
+
+    mutex_unlock(&heap_mutex);
 }

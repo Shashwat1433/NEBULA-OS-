@@ -4,6 +4,7 @@
 #include "include/heap.h"
 #include "include/panic.h"
 #include "include/gdt.h"
+#include "include/vmm.h"
 
 #define THREAD_STACK_SIZE 4096U
 
@@ -22,6 +23,7 @@ typedef struct thread {
     void *stack;
     void (*entry)(void *);
     void *argument;
+    vmm_address_space_t *address_space;
     thread_state_t state;
     struct thread *next;
 } thread_t;
@@ -29,6 +31,7 @@ typedef struct thread {
 static thread_t bootstrap_thread;
 static thread_t *current_thread;
 static thread_t *thread_tail;
+static vmm_address_space_t *kernel_address_space;
 
 static uint32_t next_thread_id = 1;
 static volatile int scheduler_ready = 0;
@@ -48,21 +51,30 @@ static void thread_bootstrap(void)
     scheduler_exit();
 }
 
+static void restore_interrupt_flags(uint32_t flags)
+{
+    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+}
+
 void scheduler_initialize(void)
 {
     if (scheduler_ready)
         return;
+
+    kernel_address_space = vmm_address_space_current();
 
     bootstrap_thread.id = 0;
     bootstrap_thread.stack_pointer = 0;
     bootstrap_thread.stack = 0;
     bootstrap_thread.entry = 0;
     bootstrap_thread.argument = 0;
+    bootstrap_thread.address_space = 0;
     bootstrap_thread.state = THREAD_RUNNING;
     bootstrap_thread.next = &bootstrap_thread;
 
     current_thread = &bootstrap_thread;
     thread_tail = &bootstrap_thread;
+
     gdt_set_kernel_stack((uint32_t)(uintptr_t)&stack_top);
 
     next_thread_id = 1;
@@ -80,20 +92,20 @@ int scheduler_create_thread(void (*entry)(void *), void *argument)
                      : "=r"(flags) :: "memory");
 
     if (scheduler_running && current_thread != &bootstrap_thread) {
-        __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+        restore_interrupt_flags(flags);
         return -1;
     }
 
-    thread_t *thread = (thread_t *)kmalloc(sizeof(thread_t));
+    thread_t *thread = kmalloc(sizeof(thread_t));
     if (!thread) {
-        __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+        restore_interrupt_flags(flags);
         return -1;
     }
 
     void *stack = kmalloc(THREAD_STACK_SIZE);
     if (!stack) {
         kfree(thread);
-        __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+        restore_interrupt_flags(flags);
         return -1;
     }
 
@@ -109,20 +121,15 @@ int scheduler_create_thread(void (*entry)(void *), void *argument)
     *--sp = 0;
     *--sp = 0;
 
-    *--sp = 0;
-    *--sp = 0;
-    *--sp = 0;
-    *--sp = 0;
-    *--sp = 0;
-    *--sp = 0;
-    *--sp = 0;
-    *--sp = 0;
+    for (uint32_t i = 0; i < 8; i++)
+        *--sp = 0;
 
     thread->id = next_thread_id++;
     thread->stack_pointer = sp;
     thread->stack = stack;
     thread->entry = entry;
     thread->argument = argument;
+    thread->address_space = 0;
     thread->state = THREAD_READY;
 
     thread->next = &bootstrap_thread;
@@ -130,9 +137,75 @@ int scheduler_create_thread(void (*entry)(void *), void *argument)
     thread_tail = thread;
 
     int id = (int)thread->id;
+    restore_interrupt_flags(flags);
+    return id;
+}
 
-    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+int scheduler_create_user_thread(
+    uint32_t entry,
+    uint32_t user_stack,
+    vmm_address_space_t *address_space)
+{
+    if (!scheduler_ready || !entry || !user_stack || !address_space ||
+        !address_space->directory)
+        return -1;
 
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli"
+                     : "=r"(flags) :: "memory");
+
+    if (scheduler_running && current_thread != &bootstrap_thread) {
+        restore_interrupt_flags(flags);
+        return -1;
+    }
+
+    thread_t *thread = kmalloc(sizeof(thread_t));
+    if (!thread) {
+        restore_interrupt_flags(flags);
+        return -1;
+    }
+
+    void *stack = kmalloc(THREAD_STACK_SIZE);
+    if (!stack) {
+        kfree(thread);
+        restore_interrupt_flags(flags);
+        return -1;
+    }
+
+    uintptr_t top =
+        ((uintptr_t)stack + THREAD_STACK_SIZE) & ~(uintptr_t)0xF;
+
+    uint32_t *sp = (uint32_t *)top;
+
+    /* User-mode IRET frame: SS, ESP, EFLAGS, CS, EIP. */
+    *--sp = 0x23;
+    *--sp = user_stack;
+    *--sp = 0x202;
+    *--sp = 0x1B;
+    *--sp = entry;
+
+    /* IRQ stub's vector and error-code slots. */
+    *--sp = 0;
+    *--sp = 0;
+
+    /* PUSHA register frame. */
+    for (uint32_t i = 0; i < 8; i++)
+        *--sp = 0;
+
+    thread->id = next_thread_id++;
+    thread->stack_pointer = sp;
+    thread->stack = stack;
+    thread->entry = 0;
+    thread->argument = 0;
+    thread->address_space = address_space;
+    thread->state = THREAD_READY;
+
+    thread->next = &bootstrap_thread;
+    thread_tail->next = thread;
+    thread_tail = thread;
+
+    int id = (int)thread->id;
+    restore_interrupt_flags(flags);
     return id;
 }
 
@@ -166,13 +239,24 @@ uint32_t *scheduler_irq_tick(uint32_t *saved_stack)
     thread_t *next = find_next_thread();
 
     if (!next) {
-        if (current_thread->state != THREAD_BLOCKED)
+        if (current_thread->state != THREAD_BLOCKED &&
+            current_thread->state != THREAD_DEAD)
             current_thread->state = THREAD_RUNNING;
+
         return saved_stack;
     }
 
     next->state = THREAD_RUNNING;
     current_thread = next;
+
+    vmm_address_space_t *target_space =
+        next->address_space ? next->address_space : kernel_address_space;
+
+    if (target_space && vmm_address_space_current() != target_space) {
+        if (vmm_address_space_switch(target_space) != 0)
+            kernel_panic("Address-space switch failed!");
+    }
+
     gdt_set_kernel_stack(scheduler_get_kernel_stack_top());
 
     return next->stack_pointer;
@@ -193,7 +277,6 @@ void scheduler_yield(void)
         __asm__ volatile("sti; hlt" ::: "memory");
 }
 
-
 void scheduler_block_current(void)
 {
     if (!scheduler_running || !current_thread ||
@@ -210,7 +293,7 @@ void scheduler_block_current(void)
     while (blocked->state == THREAD_BLOCKED)
         __asm__ volatile("sti; hlt; cli" ::: "memory");
 
-    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+    restore_interrupt_flags(flags);
 }
 
 void scheduler_unblock(uint32_t thread_id)
@@ -221,10 +304,8 @@ void scheduler_unblock(uint32_t thread_id)
 
     thread_t *thread = bootstrap_thread.next;
 
-    while (thread != &bootstrap_thread)
-    {
-        if (thread->id == thread_id)
-        {
+    while (thread != &bootstrap_thread) {
+        if (thread->id == thread_id) {
             if (thread->state == THREAD_BLOCKED)
                 thread->state = THREAD_READY;
             break;
@@ -233,7 +314,7 @@ void scheduler_unblock(uint32_t thread_id)
         thread = thread->next;
     }
 
-    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory");
+    restore_interrupt_flags(flags);
 }
 
 void scheduler_exit(void)
@@ -245,7 +326,7 @@ void scheduler_exit(void)
     current_thread->state = THREAD_DEAD;
 
     for (;;)
-        __asm__ volatile("hlt");
+        __asm__ volatile("sti; hlt; cli" ::: "memory");
 }
 
 void scheduler_reap(void)
@@ -255,15 +336,8 @@ void scheduler_reap(void)
         return;
 
     uint32_t flags;
-
-    __asm__ volatile(
-        "pushfl\n\t"
-        "popl %0\n\t"
-        "cli"
-        : "=r"(flags)
-        :
-        : "memory"
-    );
+    __asm__ volatile("pushfl; popl %0; cli"
+                     : "=r"(flags) :: "memory");
 
     thread_t *previous = &bootstrap_thread;
     thread_t *thread = bootstrap_thread.next;
@@ -286,13 +360,7 @@ void scheduler_reap(void)
         thread = next;
     }
 
-    __asm__ volatile(
-        "pushl %0\n\t"
-        "popfl"
-        :
-        : "r"(flags)
-        : "memory"
-    );
+    restore_interrupt_flags(flags);
 }
 
 uint32_t scheduler_get_current_id(void)

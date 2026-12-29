@@ -21,6 +21,10 @@ int vmm_map_page(uint32_t virtual_address,
 
 void vmm_unmap_page(uint32_t virtual_address);
 
+int vmm_read_physical(uint32_t physical_address,
+                      void *destination,
+                      uint32_t length);
+
 int vmm_address_space_create(vmm_address_space_t *space);
 void vmm_address_space_destroy(vmm_address_space_t *space);
 int vmm_address_space_switch(vmm_address_space_t *space);

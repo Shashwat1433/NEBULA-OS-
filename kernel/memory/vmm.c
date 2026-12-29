@@ -1,56 +1,43 @@
-
 #include <stdint.h>
 
 #include "../include/vmm.h"
 
-/* Each page directory and page table has 1024 entries. */
 #define PAGE_ENTRIES 1024
+#define IDENTITY_LIMIT 0x00400000U
 
-/* First 4 MB of physical memory. */
-#define IDENTITY_LIMIT 0x00400000
-
-/* Page table flags. */
 #define PAGE_PRESENT  0x001
 #define PAGE_WRITABLE 0x002
 #define PAGE_USER     0x004
 
-/* Remove the lower 12 address bits. */
-#define PAGE_MASK 0xFFFFF000
+#define PAGE_MASK 0xFFFFF000U
 
-/* Page Directory pointer and physical address. */
+/* Temporary virtual page used to access arbitrary physical frames. */
+#define PHYSICAL_WINDOW 0xFFBFF000U
+#define PHYSICAL_WINDOW_INDEX (PHYSICAL_WINDOW >> 22)
+
 static uint32_t *page_directory = 0;
 static uint32_t page_directory_physical = 0;
 
 static uint32_t *kernel_page_directory = 0;
-static uint32_t kernel_page_directory_physical = 0;
 static vmm_address_space_t kernel_address_space = {0, 0};
 static vmm_address_space_t *active_address_space = 0;
 
+static uint32_t *physical_window_table = 0;
 
-/* Clear all 1024 entries of a page. */
 static void clear_page(uint32_t *page)
 {
     for (uint32_t i = 0; i < PAGE_ENTRIES; i++)
-    {
         page[i] = 0;
-    }
 }
 
-
-/*
- * Allocate a page for paging structures.
- * Keep it below 4 MB so it remains identity-mapped.
- */
 static uint32_t allocate_low_page(void)
 {
     uint32_t address = pmm_alloc_page();
 
     if (address == 0 || address >= IDENTITY_LIMIT)
     {
-        if (address != 0)
-        {
+        if (address)
             pmm_free_page(address);
-        }
 
         return 0;
     }
@@ -58,18 +45,13 @@ static uint32_t allocate_low_page(void)
     return address;
 }
 
-
-/* Invalidate a virtual address in the TLB if paging is active. */
 static void invalidate_page(uint32_t address)
 {
     uint32_t cr0;
 
-    __asm__ volatile (
-        "mov %%cr0, %0"
-        : "=r"(cr0)
-    );
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
 
-    if (cr0 & 0x80000000)
+    if (cr0 & 0x80000000U)
     {
         __asm__ volatile (
             "invlpg (%0)"
@@ -80,82 +62,70 @@ static void invalidate_page(uint32_t address)
     }
 }
 
-
-/*
- * Initialize paging.
- *
- * Identity-map physical memory from 4 KB to 4 MB.
- * Virtual address zero remains unmapped.
- */
 int vmm_initialize(void)
 {
-    /* Already initialized. */
-    if (page_directory != 0)
-    {
+    if (page_directory)
         return 0;
-    }
 
-    /* Allocate Page Directory. */
     uint32_t directory_address = allocate_low_page();
-
-    if (directory_address == 0)
-    {
+    if (!directory_address)
         return -1;
-    }
 
-    /* Allocate first Page Table. */
     uint32_t table_address = allocate_low_page();
-
-    if (table_address == 0)
+    if (!table_address)
     {
         pmm_free_page(directory_address);
         return -1;
     }
 
-    /* Convert physical addresses into pointers.
-       This works because these pages are below 4 MB. */
-    uint32_t *directory =
-        (uint32_t *)(uintptr_t)directory_address;
-
-    uint32_t *table =
-        (uint32_t *)(uintptr_t)table_address;
-
-    /* Clear both paging structures. */
-    clear_page(directory);
-    clear_page(table);
-
-    /*
-     * Identity mapping:
-     *
-     * Virtual address = Physical address.
-     *
-     * Page 0 is intentionally left unmapped.
-     */
-    for (uint32_t i = 1; i < PAGE_ENTRIES; i++)
+    uint32_t window_table_address = allocate_low_page();
+    if (!window_table_address)
     {
-        table[i] =
-            (i * PAGE_SIZE) |
-            PAGE_PRESENT |
-            PAGE_WRITABLE;
+        pmm_free_page(table_address);
+        pmm_free_page(directory_address);
+        return -1;
     }
 
-    /* Connect Page Table to Page Directory entry 0. */
-    directory[0] =
-        table_address |
+    uint32_t *directory = (uint32_t *)(uintptr_t)directory_address;
+    uint32_t *table = (uint32_t *)(uintptr_t)table_address;
+
+    physical_window_table =
+        (uint32_t *)(uintptr_t)window_table_address;
+
+    clear_page(directory);
+    clear_page(table);
+    clear_page(physical_window_table);
+
+    /* Identity-map physical memory from 4 KB through 4 MB. */
+    for (uint32_t i = 1; i < PAGE_ENTRIES; i++)
+    {
+        table[i] = (i * PAGE_SIZE) |
+                   PAGE_PRESENT |
+                   PAGE_WRITABLE;
+    }
+
+    directory[0] = table_address |
+                   PAGE_PRESENT |
+                   PAGE_WRITABLE;
+
+    /*
+     * Keep the physical window page table in a shared kernel PDE.
+     * Every process address space copies PDE 768 through 1023.
+     */
+    directory[PHYSICAL_WINDOW_INDEX] =
+        window_table_address |
         PAGE_PRESENT |
         PAGE_WRITABLE;
 
-    /* Save the Page Directory information. */
     page_directory = directory;
     page_directory_physical = directory_address;
 
     kernel_page_directory = directory;
-    kernel_page_directory_physical = directory_address;
+
     kernel_address_space.directory = directory;
     kernel_address_space.physical_directory = directory_address;
     active_address_space = &kernel_address_space;
 
-    /* Load Page Directory physical address into CR3. */
     __asm__ volatile (
         "mov %0, %%cr3"
         :
@@ -163,18 +133,11 @@ int vmm_initialize(void)
         : "memory"
     );
 
-    /* Read CR0 register. */
     uint32_t cr0;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
 
-    __asm__ volatile (
-        "mov %%cr0, %0"
-        : "=r"(cr0)
-    );
+    cr0 |= 0x80000000U;
 
-    /* Enable paging: set CR0 bit 31. */
-    cr0 |= 0x80000000;
-
-    /* Write updated value back to CR0. */
     __asm__ volatile (
         "mov %0, %%cr0"
         :
@@ -182,68 +145,40 @@ int vmm_initialize(void)
         : "memory"
     );
 
-    /* Initialization successful. */
     return 0;
 }
 
-
-/*
- * Map one virtual page to one physical page.
- *
- * Returns:
- *  0  = Success
- * -1  = Failure
- */
-int vmm_map_page(
-    uint32_t virtual_address,
-    uint32_t physical_address,
-    uint32_t flags
-)
+int vmm_map_page(uint32_t virtual_address,
+                 uint32_t physical_address,
+                 uint32_t flags)
 {
-    if (page_directory == 0)
-    {
+    if (!page_directory)
         return -1;
-    }
 
-    /* Both addresses must be 4 KB aligned. */
-    if ((virtual_address % PAGE_SIZE) != 0 ||
-        (physical_address % PAGE_SIZE) != 0)
-    {
+    if ((virtual_address & (PAGE_SIZE - 1U)) ||
+        (physical_address & (PAGE_SIZE - 1U)))
         return -1;
-    }
 
     if ((flags & PAGE_USER) &&
         (virtual_address < IDENTITY_LIMIT ||
          virtual_address >= 0xC0000000U))
-    {
         return -1;
-    }
 
-    /* Extract Page Directory and Page Table indexes. */
-    uint32_t directory_index =
-        virtual_address >> 22;
-
-    uint32_t table_index =
-        (virtual_address >> 12) & 0x3FF;
+    uint32_t directory_index = virtual_address >> 22;
+    uint32_t table_index = (virtual_address >> 12) & 0x3FFU;
 
     uint32_t *table;
 
-    /* Check whether the Page Table already exists. */
     if (!(page_directory[directory_index] & PAGE_PRESENT))
     {
-        /* Allocate a new Page Table. */
         uint32_t table_address = allocate_low_page();
 
-        if (table_address == 0)
-        {
+        if (!table_address)
             return -1;
-        }
 
         table = (uint32_t *)(uintptr_t)table_address;
-
         clear_page(table);
 
-        /* Add Page Table to Page Directory. */
         page_directory[directory_index] =
             table_address |
             PAGE_PRESENT |
@@ -252,78 +187,101 @@ int vmm_map_page(
     }
     else
     {
-        /* Get the existing Page Table. */
         uint32_t table_address =
             page_directory[directory_index] & PAGE_MASK;
 
         table = (uint32_t *)(uintptr_t)table_address;
 
-        /* Enable user access if requested. */
         if (flags & PAGE_USER)
-        {
             page_directory[directory_index] |= PAGE_USER;
-        }
     }
 
-    /* Create the actual Page Table Entry. */
     table[table_index] =
         (physical_address & PAGE_MASK) |
-        (flags & 0xFFF) |
+        (flags & 0xFFFU) |
         PAGE_PRESENT;
 
-    /* Refresh the corresponding TLB entry. */
     invalidate_page(virtual_address);
-
     return 0;
 }
 
-
-/*
- * Remove a virtual-to-physical mapping.
- *
- * This does not free the physical page.
- */
 void vmm_unmap_page(uint32_t virtual_address)
 {
-    if (page_directory == 0)
-    {
+    if (!page_directory ||
+        (virtual_address & (PAGE_SIZE - 1U)))
         return;
-    }
 
-    /* Address must be 4 KB aligned. */
-    if ((virtual_address % PAGE_SIZE) != 0)
-    {
-        return;
-    }
+    uint32_t directory_index = virtual_address >> 22;
+    uint32_t table_index = (virtual_address >> 12) & 0x3FFU;
 
-    uint32_t directory_index =
-        virtual_address >> 22;
-
-    uint32_t table_index =
-        (virtual_address >> 12) & 0x3FF;
-
-    /* Check whether Page Table exists. */
     if (!(page_directory[directory_index] & PAGE_PRESENT))
-    {
         return;
-    }
 
     uint32_t table_address =
         page_directory[directory_index] & PAGE_MASK;
 
-    uint32_t *table =
-        (uint32_t *)(uintptr_t)table_address;
+    uint32_t *table = (uint32_t *)(uintptr_t)table_address;
 
-    /* Remove the mapping. */
     table[table_index] = 0;
-
-    /* Refresh TLB. */
     invalidate_page(virtual_address);
 }
 
+/*
+ * Read arbitrary physical memory through the shared temporary window.
+ * Handles reads crossing physical page boundaries.
+ */
+int vmm_read_physical(uint32_t physical_address,
+                      void *destination,
+                      uint32_t length)
+{
+    if (!destination && length != 0)
+        return -1;
 
+    if (!page_directory || !physical_window_table)
+        return -1;
 
-/* Validate that an entire memory range belongs to user-accessible pages. */
+    if ((uint64_t)physical_address + length > 0x100000000ULL)
+        return -1;
+
+    uint8_t *output = (uint8_t *)destination;
+
+    while (length != 0)
+    {
+        uint32_t physical_page = physical_address & PAGE_MASK;
+        uint32_t offset = physical_address & (PAGE_SIZE - 1U);
+        uint32_t chunk = PAGE_SIZE - offset;
+
+        if (chunk > length)
+            chunk = length;
+
+        if (physical_window_table[1023] & PAGE_PRESENT)
+            return -1;
+
+        physical_window_table[1023] =
+            physical_page |
+            PAGE_PRESENT |
+            PAGE_WRITABLE;
+
+        invalidate_page(PHYSICAL_WINDOW);
+
+        const volatile uint8_t *input =
+            (const volatile uint8_t *)(uintptr_t)
+            (PHYSICAL_WINDOW + offset);
+
+        for (uint32_t i = 0; i < chunk; i++)
+            output[i] = input[i];
+
+        physical_window_table[1023] = 0;
+        invalidate_page(PHYSICAL_WINDOW);
+
+        physical_address += chunk;
+        output += chunk;
+        length -= chunk;
+    }
+
+    return 0;
+}
+
 int vmm_user_range_valid(uint32_t address, uint32_t length)
 {
     if (length == 0)
@@ -331,10 +289,10 @@ int vmm_user_range_valid(uint32_t address, uint32_t length)
 
     if (address < IDENTITY_LIMIT ||
         address >= 0xC0000000U ||
-        length - 1 > 0xFFFFFFFFU - address)
+        length - 1U > 0xFFFFFFFFU - address)
         return 0;
 
-    uint32_t end = address + length - 1;
+    uint32_t end = address + length - 1U;
 
     if (end >= 0xC0000000U || !page_directory)
         return 0;
@@ -344,7 +302,7 @@ int vmm_user_range_valid(uint32_t address, uint32_t length)
     for (;;)
     {
         uint32_t directory_index = current >> 22;
-        uint32_t table_index = (current >> 12) & 0x3FF;
+        uint32_t table_index = (current >> 12) & 0x3FFU;
 
         uint32_t pde = page_directory[directory_index];
 
@@ -368,20 +326,19 @@ int vmm_user_range_valid(uint32_t address, uint32_t length)
     return 1;
 }
 
-/* Address-space management. */
 int vmm_address_space_create(vmm_address_space_t *space)
 {
     if (!space || !kernel_page_directory)
         return -1;
 
     uint32_t physical = allocate_low_page();
+
     if (!physical)
         return -1;
 
     uint32_t *directory = (uint32_t *)(uintptr_t)physical;
     clear_page(directory);
 
-    /* Keep kernel identity mapping and kernel virtual mappings shared. */
     directory[0] = kernel_page_directory[0];
 
     for (uint32_t i = 768; i < PAGE_ENTRIES; i++)
@@ -400,17 +357,29 @@ void vmm_address_space_destroy(vmm_address_space_t *space)
         space == active_address_space)
         return;
 
-    /* Free only user-space page tables, not mapped physical data. */
     for (uint32_t i = 1; i < 768; i++)
     {
         uint32_t entry = space->directory[i];
 
-        if (entry & PAGE_PRESENT)
-            pmm_free_page(entry & PAGE_MASK);
+        if (!(entry & PAGE_PRESENT))
+            continue;
+
+        uint32_t *table =
+            (uint32_t *)(uintptr_t)(entry & PAGE_MASK);
+
+        for (uint32_t j = 0; j < PAGE_ENTRIES; j++)
+        {
+            uint32_t page = table[j];
+
+            if ((page & PAGE_PRESENT) && (page & PAGE_USER))
+                pmm_free_page(page & PAGE_MASK);
+        }
+
+        pmm_free_page(entry & PAGE_MASK);
+        space->directory[i] = 0;
     }
 
     pmm_free_page(space->physical_directory);
-
     space->directory = 0;
     space->physical_directory = 0;
 }

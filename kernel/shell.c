@@ -6,6 +6,7 @@
 #include "include/timer.h"
 #include "include/scheduler.h"
 #include "include/process.h"
+#include "include/elf_loader.h"
 
 #define INPUT_SIZE 128
 #define HISTORY_SIZE 10
@@ -124,7 +125,7 @@ static void runtime_worker(void *argument)
 
     for (int i = 0; i < 5; i++)
     {
-        terminal_writestring("Runtime thread is running.\\n");
+        terminal_writestring("Runtime thread is running.\n");
         scheduler_yield();
     }
 }
@@ -159,6 +160,8 @@ static void execute_command(char *command)
         terminal_writestring("permissions - Security status\n");
         terminal_writestring("history     - Show command history\n");
         terminal_writestring("ps          - List processes\n");
+        terminal_writestring("modules     - List boot modules\n");
+        terminal_writestring("exec <name> - Run a user ELF module\n");
     }
     else if (string_equal(command, "spawn"))
     {
@@ -170,6 +173,34 @@ static void execute_command(char *command)
     else if (string_equal(command, "ps"))
     {
         process_list();
+    }
+    else if (string_equal(command, "modules"))
+    {
+        elf_loader_list();
+    }
+    else if (string_equal(command, "exec"))
+    {
+        if (args[0] == '\0')
+            terminal_writestring("Usage: exec <module>\n");
+        else
+        {
+            size_t n = string_length(args);
+
+            while (n > 0)
+            {
+                char c = args[n - 1];
+
+                if ((c >= 'a' && c <= 'z') ||
+                    (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') ||
+                    c == '_' || c == '-' || c == '.')
+                    break;
+
+                args[--n] = '\0';
+            }
+
+            elf_loader_execute(args);
+        }
     }
     else if (string_equal(command, "clear"))
     {
@@ -297,8 +328,9 @@ void shell_run(void)
 
     for (;;)
     {
-        int key = keyboard_getkey();
         scheduler_reap();
+        process_reap();
+        int key = keyboard_getkey();
 
         if (key == KEY_UP)
         {

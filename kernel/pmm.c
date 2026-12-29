@@ -398,8 +398,11 @@ const uint32_t *pmm_debug_used_bitmap(uint32_t *word_count)
 
 void pmm_debug_bitmap_extent(phys_addr_t *start, phys_addr_t *end)
 {
+    if (!start || !end)
+        return;
+
     *start = (phys_addr_t)(uintptr_t)&maps;
-    *end   = (phys_addr_t)(uintptr_t)&maps + (phys_addr_t)sizeof maps;
+    *end = *start + (phys_addr_t)sizeof maps;
 }
 
 const char *pmm_strerror(pmm_status_t status)
