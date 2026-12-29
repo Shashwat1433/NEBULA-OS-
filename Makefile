@@ -1,12 +1,12 @@
 AS = $(HOME)/opt/cross/bin/i686-elf-as
 CC = $(HOME)/opt/cross/bin/i686-elf-gcc
 
-CFLAGS = -std=gnu99 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -O2 -Wall -Wextra
+CFLAGS = -std=gnu99 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -O2 -Wall -Wextra -Iinclude
 LDFLAGS = -T linker.ld -ffreestanding -fno-pie -nostdlib
 
 USER_CFLAGS = -m32 -std=gnu99 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -O2 -Wall -Wextra
 
-HEADERS = $(wildcard kernel/include/*.h)
+HEADERS = $(wildcard include/*.h)
 
 KERNEL_OBJECTS = boot.o kernel.o pmm.o vmm.o heap.o keyboard.o timer.o shell.o terminal.o gdt.o gdt_asm.o idt.o isr.o isr_asm.o irq.o irq_asm.o panic.o scheduler.o process.o context.o syscall.o syscall_asm.o elf_loader.o mutex.o
 
@@ -15,96 +15,95 @@ CFLAGS += -DPMM_SELFTEST
 KERNEL_OBJECTS += pmm_test.o
 endif
 
-
 .PHONY: all iso clean run
 
 all: iso
 
-boot.o: boot/boot.s
+boot.o: 01_Bootloader/boot.s
 	$(AS) --32 $< -o $@
 
-kernel.o: kernel/kernel.c $(HEADERS)
+kernel.o: 02_Kernel_Core/kernel.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-pmm.o: kernel/pmm.c kernel/include/pmm.h kernel/include/multiboot.h $(HEADERS)
+pmm.o: 03_Memory_Management/PMM/pmm.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-vmm.o: kernel/memory/vmm.c kernel/include/vmm.h kernel/include/pmm.h $(HEADERS)
+pmm_test.o: 03_Memory_Management/PMM/pmm_test.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-heap.o: kernel/memory/heap.c kernel/include/heap.h kernel/include/vmm.h kernel/include/pmm.h $(HEADERS)
+vmm.o: 03_Memory_Management/VMM/vmm.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-shell.o: kernel/shell.c kernel/include/shell.h kernel/include/elf_loader.h $(HEADERS)
+heap.o: 03_Memory_Management/Heap/heap.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-keyboard.o: kernel/drivers/keyboard.c kernel/include/keyboard.h kernel/include/terminal.h $(HEADERS)
+shell.o: 10_Shell/shell.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-terminal.o: kernel/drivers/terminal.c kernel/include/terminal.h $(HEADERS)
+keyboard.o: 05_Device_Drivers/Keyboard/keyboard.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-gdt.o: kernel/gdt.c kernel/include/gdt.h $(HEADERS)
+timer.o: 05_Device_Drivers/Timer/timer.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-gdt_asm.o: kernel/gdt.s
+terminal.o: 05_Device_Drivers/Terminal/terminal.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+gdt.o: 02_Kernel_Core/gdt.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+gdt_asm.o: 02_Kernel_Core/gdt.s
 	$(AS) --32 $< -o $@
 
-idt.o: kernel/interrupts/idt.c kernel/include/idt.h kernel/include/isr.h kernel/include/irq.h $(HEADERS)
+idt.o: 04_Interrupts/idt.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-isr.o: kernel/interrupts/isr.c $(HEADERS)
+isr.o: 04_Interrupts/isr.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-isr_asm.o: kernel/interrupts/isr.s
+isr_asm.o: 04_Interrupts/isr.s
 	$(AS) --32 $< -o $@
 
-irq.o: kernel/interrupts/irq.c $(HEADERS)
+irq.o: 04_Interrupts/irq.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-irq_asm.o: kernel/interrupts/irq.s
+irq_asm.o: 04_Interrupts/irq.s
 	$(AS) --32 $< -o $@
 
-timer.o: kernel/timer.c $(HEADERS)
+panic.o: 02_Kernel_Core/panic.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-panic.o: kernel/panic.c $(HEADERS)
+process.o: 06_Process_Management/process.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-process.o: kernel/process.c $(HEADERS)
+scheduler.o: 06_Process_Management/scheduler.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-scheduler.o: kernel/scheduler.c $(HEADERS)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-mutex.o: kernel/mutex.c kernel/include/mutex.h kernel/include/scheduler.h $(HEADERS)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-context.o: kernel/context.s
+context.o: 06_Process_Management/context.s
 	$(AS) --32 $< -o $@
 
-syscall.o: kernel/syscall.c $(HEADERS)
+mutex.o: 08_Synchronization/mutex.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-syscall_asm.o: kernel/interrupts/syscall.s
+syscall.o: 07_System_Calls/syscall.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+syscall_asm.o: 07_System_Calls/syscall.s
 	$(AS) --32 $< -o $@
 
-elf_loader.o: kernel/elf_loader.c $(HEADERS)
+elf_loader.o: 09_User_Mode_ELF/elf_loader.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-user_init.o: user/init.c
+user_init.o: 09_User_Mode_ELF/init.c
 	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-pmm_test.o: kernel/pmm_test.c kernel/include/pmm_test.h $(HEADERS)
-	$(CC) $(CFLAGS) -c $< -o $@
 
 iso/boot/kernel.elf: $(KERNEL_OBJECTS) linker.ld
 	mkdir -p iso/boot
 	$(CC) $(LDFLAGS) -o $@ $(KERNEL_OBJECTS) -lgcc
 
-iso/boot/init.elf: user_init.o user/linker.ld
+iso/boot/init.elf: user_init.o 09_User_Mode_ELF/linker.ld
 	mkdir -p iso/boot
-	$(CC) -m32 -nostdlib -no-pie -Wl,-T,user/linker.ld -Wl,--build-id=none -o $@ user_init.o
+	$(CC) -m32 -nostdlib -no-pie -Wl,-T,09_User_Mode_ELF/linker.ld -Wl,--build-id=none -o $@ user_init.o
 
 iso: iso/boot/kernel.elf iso/boot/init.elf
 	grub-file --is-x86-multiboot iso/boot/kernel.elf
