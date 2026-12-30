@@ -82,6 +82,23 @@ static int string_equal(const char *a, const char *b)
     return *a == *b;
 }
 
+static int is_elf_module(const char *name)
+{
+    uint32_t length = 0;
+
+    if (!name)
+        return 0;
+
+    while (name[length])
+        length++;
+
+    return length >= 4 &&
+           name[length - 4] == '.' &&
+           name[length - 3] == 'e' &&
+           name[length - 2] == 'l' &&
+           name[length - 1] == 'f';
+}
+
 static void copy_name(char *dest, const char *src)
 {
     uint32_t i = 0;
@@ -146,12 +163,15 @@ void elf_loader_capture(uint32_t magic, uint32_t mbi_address)
         if (source[i].mod_end <= source[i].mod_start)
             continue;
 
-        modules[module_count].start = source[i].mod_start;
-        modules[module_count].end = source[i].mod_end;
-
         const char *name = source[i].string
             ? (const char *)(uintptr_t)source[i].string
             : "module";
+
+        if (!is_elf_module(name))
+            continue;
+
+        modules[module_count].start = source[i].mod_start;
+        modules[module_count].end = source[i].mod_end;
 
         copy_name(modules[module_count].name, name);
         module_count++;

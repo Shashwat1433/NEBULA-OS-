@@ -66,6 +66,11 @@ static uint16_t make_entry(char c)
     return (uint16_t)c | ((uint16_t)terminal_color << 8);
 }
 
+void terminal_set_color(uint8_t color)
+{
+    terminal_color = color;
+}
+
 void terminal_clear(void)
 {
     terminal_row = 0;

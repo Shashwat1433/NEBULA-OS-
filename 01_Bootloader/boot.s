@@ -1,4 +1,3 @@
-
 .set ALIGN,    1<<0
 .set MEMINFO,  1<<1
 .set FLAGS,    ALIGN | MEMINFO
@@ -15,18 +14,19 @@
 .code32
 .global _start
 .type _start, @function
+.extern kernel_main
 
 _start:
     cli
+    cld
 
-    # Save GRUB Multiboot information
     mov %eax, %esi
     mov %ebx, %ebp
 
-    # Set up kernel stack
     mov $stack_top, %esp
+    and $-16, %esp
+    sub $8, %esp
 
-    # Pass magic number and info address to kernel_main
     push %ebp
     push %esi
     call kernel_main
@@ -43,3 +43,4 @@ stack_bottom:
 .global stack_top
 stack_top:
 
+.section .note.GNU-stack,"",@progbits

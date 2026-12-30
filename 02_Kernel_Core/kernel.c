@@ -15,6 +15,8 @@
 #include "process.h"
 #include "syscall.h"
 #include "elf_loader.h"
+#include "initrd.h"
+#include "vfs.h"
 #include "panic.h"
 #ifdef PMM_SELFTEST
 #include "pmm_test.h"
@@ -40,6 +42,7 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
      * Capture module metadata while physical memory
      * is still directly accessible.
      */
+    initrd_capture(magic, multiboot_info_address);
     elf_loader_capture(magic, multiboot_info_address);
 
     terminal_writestring("Boot modules captured.\n");
@@ -86,6 +89,11 @@ void kernel_main(uint32_t magic, uint32_t multiboot_info_address)
         kernel_panic("Kernel heap initialization failed!");
 
     terminal_writestring("Kernel heap initialized.\n");
+
+    if (vfs_initialize() != 0)
+        kernel_panic("Filesystem initialization failed!");
+
+    terminal_writestring("Filesystem initialized.\n");
 
     syscall_initialize();
     terminal_writestring("System call interface initialized.\n");
