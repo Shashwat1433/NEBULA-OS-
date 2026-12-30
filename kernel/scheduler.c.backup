@@ -1,0 +1,195 @@
+#include <stdint.h>
+
+#include "include/scheduler.h"
+#include "include/heap.h"
+#include "include/panic.h"
+
+#define THREAD_STACK_SIZE 4096U
+
+typedef enum {
+    THREAD_READY,
+    THREAD_RUNNING,
+    THREAD_DEAD
+} thread_state_t;
+
+typedef struct thread {
+    uint32_t id;
+    uint32_t *stack_pointer;
+    void *stack;
+    void (*entry)(void *);
+    void *argument;
+    thread_state_t state;
+    struct thread *next;
+} thread_t;
+
+static thread_t bootstrap_thread;
+static thread_t *current_thread;
+static thread_t *thread_tail;
+
+static uint32_t next_thread_id = 1;
+static volatile int scheduler_ready = 0;
+static volatile int scheduler_running = 0;
+
+static void thread_return_trap(void)
+{
+    kernel_panic("Thread returned unexpectedly!");
+}
+
+static void thread_bootstrap(void)
+{
+    if (!current_thread || !current_thread->entry)
+        kernel_panic("Invalid thread entry!");
+
+    current_thread->entry(current_thread->argument);
+    scheduler_exit();
+}
+
+void scheduler_initialize(void)
+{
+    if (scheduler_ready)
+        return;
+
+    bootstrap_thread.id = 0;
+    bootstrap_thread.stack_pointer = 0;
+    bootstrap_thread.stack = 0;
+    bootstrap_thread.entry = 0;
+    bootstrap_thread.argument = 0;
+    bootstrap_thread.state = THREAD_RUNNING;
+    bootstrap_thread.next = &bootstrap_thread;
+
+    current_thread = &bootstrap_thread;
+    thread_tail = &bootstrap_thread;
+
+    next_thread_id = 1;
+    scheduler_running = 0;
+    scheduler_ready = 1;
+}
+
+int scheduler_create_thread(void (*entry)(void *), void *argument)
+{
+    if (!scheduler_ready || scheduler_running || !entry)
+        return -1;
+
+    thread_t *thread = (thread_t *)kmalloc(sizeof(thread_t));
+    if (!thread)
+        return -1;
+
+    void *stack = kmalloc(THREAD_STACK_SIZE);
+    if (!stack) {
+        kfree(thread);
+        return -1;
+    }
+
+    uintptr_t top =
+        ((uintptr_t)stack + THREAD_STACK_SIZE) & ~(uintptr_t)0xF;
+
+    uint32_t *sp = (uint32_t *)top;
+
+    /*
+     * Initial stack frame:
+     * PUSHA registers, IRQ number, error code,
+     * EIP, CS, EFLAGS, fake return address.
+     */
+
+    *--sp = (uint32_t)(uintptr_t)thread_return_trap;
+    *--sp = 0x202;
+    *--sp = 0x08;
+    *--sp = (uint32_t)(uintptr_t)thread_bootstrap;
+    *--sp = 0;
+    *--sp = 0;
+
+    *--sp = 0; /* EAX */
+    *--sp = 0; /* ECX */
+    *--sp = 0; /* EDX */
+    *--sp = 0; /* EBX */
+    *--sp = 0; /* ESP placeholder */
+    *--sp = 0; /* EBP */
+    *--sp = 0; /* ESI */
+    *--sp = 0; /* EDI */
+
+    thread->id = next_thread_id++;
+    thread->stack_pointer = sp;
+    thread->stack = stack;
+    thread->entry = entry;
+    thread->argument = argument;
+    thread->state = THREAD_READY;
+
+    thread->next = &bootstrap_thread;
+    thread_tail->next = thread;
+    thread_tail = thread;
+
+    return (int)thread->id;
+}
+
+static thread_t *find_next_thread(void)
+{
+    thread_t *candidate = current_thread->next;
+
+    while (candidate != current_thread) {
+        if (candidate->state == THREAD_READY)
+            return candidate;
+
+        candidate = candidate->next;
+    }
+
+    if (current_thread->state == THREAD_READY)
+        return current_thread;
+
+    return 0;
+}
+
+uint32_t *scheduler_irq_tick(uint32_t *saved_stack)
+{
+    if (!scheduler_ready || !scheduler_running || !current_thread)
+        return saved_stack;
+
+    current_thread->stack_pointer = saved_stack;
+
+    if (current_thread->state == THREAD_RUNNING)
+        current_thread->state = THREAD_READY;
+
+    thread_t *next = find_next_thread();
+
+    if (!next) {
+        current_thread->state = THREAD_RUNNING;
+        return saved_stack;
+    }
+
+    next->state = THREAD_RUNNING;
+    current_thread = next;
+
+    return next->stack_pointer;
+}
+
+void scheduler_start(void)
+{
+    if (!scheduler_ready)
+        return;
+
+    scheduler_running = 1;
+    __asm__ volatile("sti" ::: "memory");
+}
+
+void scheduler_yield(void)
+{
+    if (scheduler_running)
+        __asm__ volatile("sti; hlt" ::: "memory");
+}
+
+void scheduler_exit(void)
+{
+    if (!scheduler_running || !current_thread ||
+        current_thread == &bootstrap_thread)
+        kernel_panic("Invalid thread exit!");
+
+    current_thread->state = THREAD_DEAD;
+
+    /* Next timer interrupt switches away from this dead thread. */
+    for (;;)
+        __asm__ volatile("hlt");
+}
+
+uint32_t scheduler_get_current_id(void)
+{
+    return current_thread ? current_thread->id : 0;
+}

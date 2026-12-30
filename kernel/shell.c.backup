@@ -1,0 +1,180 @@
+#include <stddef.h>
+#include <stdint.h>
+#include "include/shell.h"
+#include "include/keyboard.h"
+#include "include/terminal.h"
+#include "include/timer.h"
+
+static char input_buffer[128];
+
+static int string_equal(const char *a, const char *b)
+{
+    size_t i = 0;
+
+    while (a[i] && b[i])
+    {
+        if (a[i] != b[i])
+            return 0;
+        i++;
+    }
+
+    return a[i] == b[i];
+}
+
+static void print_number(uint32_t number)
+{
+    char buffer[11];
+    int i = 0;
+
+    if (number == 0)
+    {
+        terminal_putchar('0');
+        return;
+    }
+
+    while (number > 0)
+    {
+        buffer[i++] = '0' + (number % 10);
+        number /= 10;
+    }
+
+    while (i > 0)
+        terminal_putchar(buffer[--i]);
+}
+
+static void print_prompt(void)
+{
+    terminal_writestring("NEBULA> ");
+}
+
+static void execute_command(char *command)
+{
+    char *args = command;
+
+    while (*args && *args != ' ')
+        args++;
+
+    if (*args == ' ')
+    {
+        *args = '\0';
+        args++;
+
+        while (*args == ' ')
+            args++;
+    }
+    else
+    {
+        args = command + 0;
+        while (*args)
+            args++;
+    }
+
+    if (string_equal(command, "help"))
+    {
+        terminal_writestring("Available commands:\n");
+        terminal_writestring("help        - Show commands\n");
+        terminal_writestring("clear       - Clear screen\n");
+        terminal_writestring("info        - OS information\n");
+        terminal_writestring("version     - Kernel version\n");
+        terminal_writestring("about       - About NEBULA OS\n");
+        terminal_writestring("uptime      - System uptime\n");
+        terminal_writestring("echo <text> - Print text\n");
+        terminal_writestring("whoami      - Current identity\n");
+        terminal_writestring("permissions - Security status\n");
+    }
+    else if (string_equal(command, "clear"))
+    {
+        terminal_clear();
+    }
+    else if (string_equal(command, "info"))
+    {
+        terminal_writestring("NEBULA OS\n");
+        terminal_writestring("Architecture: 32-bit x86\n");
+        terminal_writestring("Kernel: Monolithic kernel\n");
+        terminal_writestring("Status: Running\n");
+    }
+    else if (string_equal(command, "version"))
+    {
+        terminal_writestring("NEBULA OS Kernel v0.1\n");
+    }
+    else if (string_equal(command, "about"))
+    {
+        terminal_writestring("NEBULA OS - Experimental 32-bit operating system.\n");
+        terminal_writestring("Built as a learning and development project.\n");
+    }
+    else if (string_equal(command, "uptime"))
+    {
+        uint32_t seconds = timer_get_ticks() / 100;
+
+        terminal_writestring("System uptime: ");
+        print_number(seconds);
+        terminal_writestring(" seconds\n");
+    }
+    else if (string_equal(command, "echo"))
+    {
+        terminal_writestring(args);
+        terminal_putchar('\n');
+    }
+    else if (string_equal(command, "whoami"))
+    {
+        terminal_writestring("NEBULA kernel (single-user prototype)\n");
+    }
+    else if (string_equal(command, "permissions"))
+    {
+        terminal_writestring("Security status:\n");
+        terminal_writestring("User authentication: Not implemented\n");
+        terminal_writestring("Role-based access: Not implemented\n");
+        terminal_writestring("Filesystem permissions: Not implemented\n");
+    }
+    else if (command[0] != '\0')
+    {
+        terminal_writestring("Unknown command. Type help.\n");
+    }
+}
+
+void shell_run(void)
+{
+    size_t length = 0;
+
+    terminal_writestring("\nNEBULA Shell started.\n");
+    print_prompt();
+
+    for (;;)
+    {
+        char c = keyboard_getchar();
+
+        if (c == '\0' || c == '\t')
+            continue;
+
+        if (c == '\b')
+        {
+            if (length > 0)
+            {
+                length--;
+                input_buffer[length] = '\0';
+                terminal_putchar('\b');
+            }
+            continue;
+        }
+
+        if (c == '\n')
+        {
+            terminal_putchar('\n');
+            input_buffer[length] = '\0';
+
+            execute_command(input_buffer);
+
+            length = 0;
+            input_buffer[0] = '\0';
+            print_prompt();
+            continue;
+        }
+
+        if (length < sizeof(input_buffer) - 1)
+        {
+            input_buffer[length++] = c;
+            input_buffer[length] = '\0';
+            terminal_putchar(c);
+        }
+    }
+}

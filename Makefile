@@ -1,81 +1,138 @@
-# NEBULA-OS kernel build (32-bit x86, Multiboot 1, freestanding)
-#
-#   make            build build/nebula.elf
-#   make run        boot in QEMU window (serial mirrored to this terminal)
-#   make test       build with -DPMM_SELFTEST, boot headless, check PMM results
-#   make test-exc   boot each exception test build and check the handler output
-#   make clean
-#
-# The hosted Windows CLI sources (final_CLI.c, protypeinterface.c) are NOT part
-# of the kernel and are deliberately excluded.
+AS = $(HOME)/opt/cross/bin/i686-elf-as
+CC = $(HOME)/opt/cross/bin/i686-elf-gcc
 
-CC      := gcc
-LD      := ld
-AS      := nasm
-QEMU    := qemu-system-i386
+CFLAGS = -std=gnu99 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -O2 -Wall -Wextra -Iinclude/Kernel_Core -Iinclude/Memory_Management/PMM -Iinclude/Memory_Management/VMM -Iinclude/Memory_Management/Heap -Iinclude/Interrupts -Iinclude/Device_Drivers/Keyboard -Iinclude/Device_Drivers/Terminal -Iinclude/Device_Drivers/Timer -Iinclude/Process_Management -Iinclude/System_Calls -Iinclude/Synchronization -Iinclude/User_Mode_ELF -Iinclude/Shell -Iinclude/Filesystem -Iinclude/Filesystem/INITRD -Iinclude/Filesystem/RAMFS -Iinclude/Filesystem/VFS
+LDFLAGS = -T linker.ld -ffreestanding -fno-pie -nostdlib
 
-CFLAGS  := -m32 -std=gnu11 -O2 -Wall -Wextra \
-           -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
-           -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
-           -mgeneral-regs-only -nostdlib -fno-builtin
-LDFLAGS := -m elf_i386 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
-ASFLAGS := -f elf32
+USER_CFLAGS = -m32 -std=gnu99 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -O2 -Wall -Wextra
 
-BUILD   := build
-KERNEL_SRC := kernel.c gdt.c idt.c pmm.c
-ASM_SRC    := boot.asm interrupts.asm
+HEADERS = $(shell find include -type f -name '*.h')
+GRUB_CFG = grub/grub.cfg
 
-OBJS    := $(addprefix $(BUILD)/,$(KERNEL_SRC:.c=.o) $(ASM_SRC:.asm=.o))
+KERNEL_OBJECTS = boot.o kernel.o pmm.o vmm.o heap.o keyboard.o timer.o shell.o terminal.o gdt.o gdt_asm.o idt.o isr.o isr_asm.o irq.o irq_asm.o panic.o scheduler.o process.o context.o syscall.o syscall_asm.o elf_loader.o mutex.o initrd.o ramfs.o vfs.o
 
-QEMU_COMMON := -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
+ifeq ($(PMM_SELFTEST),1)
+CFLAGS += -DPMM_SELFTEST
+KERNEL_OBJECTS += pmm_test.o
+endif
 
-.PHONY: all run test test-exc clean
-all: $(BUILD)/nebula.elf
+.PHONY: all iso clean run initrd-force
 
-$(BUILD):
-	mkdir -p $(BUILD)
+all: iso
 
-$(BUILD)/%.o: %.c | $(BUILD)
-	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) -c $< -o $@
+boot.o: 01_Bootloader/Entry/boot.s
+	$(AS) --32 $< -o $@
 
-$(BUILD)/%.o: %.asm | $(BUILD)
-	$(AS) $(ASFLAGS) $< -o $@
+kernel.o: 02_Kernel_Core/Startup/kernel.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/nebula.elf: $(OBJS) linker.ld
-	$(LD) $(LDFLAGS) $(OBJS) -o $@
+pmm.o: 03_Memory_Management/PMM/pmm.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
 
-run: $(BUILD)/nebula.elf
-	$(QEMU) -kernel $< -serial stdio
+pmm_test.o: 03_Memory_Management/PMM/pmm_test.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
 
-# ---- PMM self-test: separate build dir so normal objects are never mixed ----
-TESTDIR := $(BUILD)/selftest
-test:
-	$(MAKE) --no-print-directory BUILD=$(TESTDIR) \
-	    KERNEL_SRC="$(KERNEL_SRC) pmm_test.c" \
-	    EXTRA_CFLAGS="-DPMM_SELFTEST" $(TESTDIR)/nebula.elf
-	@rm -f $(TESTDIR)/serial.log
-	-timeout 60 $(QEMU) -kernel $(TESTDIR)/nebula.elf $(QEMU_COMMON) \
-	    -serial file:$(TESTDIR)/serial.log -m 128M ; echo "qemu exit status: $$?" > $(TESTDIR)/status.txt
-	@cat $(TESTDIR)/serial.log
-	@cat $(TESTDIR)/status.txt
-	@# isa-debug-exit: writing 0x10 -> exit 33 (all passed), 0x11 -> exit 35 (failure)
-	@grep -q "qemu exit status: 33" $(TESTDIR)/status.txt && echo "RESULT: PMM SELFTEST PASSED" \
-	    || (echo "RESULT: PMM SELFTEST FAILED OR DID NOT FINISH"; exit 1)
+vmm.o: 03_Memory_Management/VMM/vmm.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
 
-# ---- exception regression: each TEST_* macro must reach the original handler ----
-EXC_TESTS := TEST_DIV0:Divide\ Error TEST_GPF:General\ Protection\ Fault \
-             TEST_INT3:Breakpoint TEST_UD2:Invalid\ Opcode
-test-exc:
-	@set -e; for t in $(EXC_TESTS); do \
-	    macro=$${t%%:*}; want=$${t#*:}; want=$$(echo "$$want" | sed 's/\\//g'); \
-	    d=$(BUILD)/exc_$$macro; \
-	    $(MAKE) --no-print-directory BUILD=$$d EXTRA_CFLAGS="-D$$macro" $$d/nebula.elf >/dev/null; \
-	    rm -f $$d/serial.log; \
-	    timeout 10 $(QEMU) -kernel $$d/nebula.elf -display none -no-reboot \
-	        -serial file:$$d/serial.log -m 128M || true; \
-	    if grep -q "EXCEPTION: $$want" $$d/serial.log; then echo "[PASS] $$macro -> $$want"; \
-	    else echo "[FAIL] $$macro (expected '$$want')"; cat $$d/serial.log; exit 1; fi; \
-	done
+heap.o: 03_Memory_Management/Heap/heap.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+shell.o: 10_Shell/Core/shell.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+keyboard.o: 05_Device_Drivers/Keyboard/keyboard.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+timer.o: 05_Device_Drivers/Timer/timer.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+terminal.o: 05_Device_Drivers/Terminal/terminal.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+gdt.o: 02_Kernel_Core/GDT/gdt.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+gdt_asm.o: 02_Kernel_Core/GDT/gdt.s
+	$(AS) --32 $< -o $@
+
+idt.o: 04_Interrupts/IDT/idt.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+isr.o: 04_Interrupts/Exceptions/isr.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+isr_asm.o: 04_Interrupts/Exceptions/isr.s
+	$(AS) --32 $< -o $@
+
+irq.o: 04_Interrupts/IRQ/irq.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+irq_asm.o: 04_Interrupts/IRQ/irq.s
+	$(AS) --32 $< -o $@
+
+panic.o: 02_Kernel_Core/Panic/panic.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+process.o: 06_Process_Management/Process/process.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+scheduler.o: 06_Process_Management/Scheduler/scheduler.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+context.o: 06_Process_Management/Context_Switch/context.s
+	$(AS) --32 $< -o $@
+
+mutex.o: 08_Synchronization/Mutex/mutex.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+syscall.o: 07_System_Calls/Interface/syscall.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+syscall_asm.o: 07_System_Calls/Interface/syscall.s
+	$(AS) --32 $< -o $@
+
+elf_loader.o: 09_User_Mode_ELF/Loader/elf_loader.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+
+initrd.o: 11_Filesystem/INITRD/initrd.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+ramfs.o: 11_Filesystem/RAMFS/ramfs.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+vfs.o: 11_Filesystem/VFS/vfs.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+user_init.o: 09_User_Mode_ELF/Init/init.c
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+iso/boot/kernel.elf: $(KERNEL_OBJECTS) linker.ld
+	mkdir -p iso/boot
+	$(CC) $(LDFLAGS) -o $@ $(KERNEL_OBJECTS) -lgcc
+
+iso/boot/init.elf: user_init.o 09_User_Mode_ELF/Init/linker.ld
+	mkdir -p iso/boot
+	$(CC) -m32 -nostdlib -no-pie -Wl,-T,09_User_Mode_ELF/Init/linker.ld -Wl,--build-id=none -o $@ user_init.o
+
+initrd-force:
+
+iso/boot/initrd.img: initrd-force tools/initrd/mkinitrd.py $(wildcard tools/initrd/root/*)
+	mkdir -p iso/boot
+	python3 tools/initrd/mkinitrd.py $@ tools/initrd/root
+
+iso/boot/grub/grub.cfg: $(GRUB_CFG)
+	mkdir -p iso/boot/grub
+	cp $(GRUB_CFG) $@
+
+iso: iso/boot/kernel.elf iso/boot/init.elf iso/boot/initrd.img iso/boot/grub/grub.cfg
+	grub-file --is-x86-multiboot iso/boot/kernel.elf
+	grub-mkrescue -o nebula.iso iso
+
+run: iso
+	qemu-system-i386 -accel tcg -m 128M -cdrom nebula.iso
 
 clean:
-	rm -rf $(BUILD)
+	rm -f $(KERNEL_OBJECTS) pmm_test.o user_init.o usermode.o user_program.o
+	rm -f iso/boot/kernel.elf iso/boot/init.elf iso/boot/initrd.img iso/boot/grub/grub.cfg nebula.iso

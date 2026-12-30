@@ -1,0 +1,10 @@
+*.o
+*.iso
+qemu.log
+build/
+iso/
+
+# Local backup files
+*.bak
+*.pre_vfs
+*.pre_features.bak
